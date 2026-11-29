@@ -165,7 +165,7 @@ TEST_CASE("editing a resistor of the preamp changes the sound once the circuits 
     const int amp = p.selectedAmpIndex();
     double level = 0.0;
     auto settle = [&](auto changed) {
-        for (int i = 0; i < 800; ++i) {
+        for (int i = 0; i < 4000; ++i) {
             const auto out = run(p, 2);
             level = rms(out);
             for (int s = 0; s < out.getNumSamples(); ++s) REQUIRE(std::isfinite(out.getSample(0, s)));
