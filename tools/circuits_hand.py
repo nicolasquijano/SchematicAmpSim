@@ -184,20 +184,26 @@ def two_channel_preamp(amp_id):
     def v(*names):
         return next((vals[n] for n in names if n in vals), None)
 
-    s = Svg(1020, 430)
+    s = Svg(1060, 700)
     p = s.path
+    if 'R10K' in vals:  # the supply resistor into the preamp's rail (a gain-stage voicing changes it)
+        p('wire_static_supply', 'M70,36 H100 M136,36 H150', '#7a6a4c', 3)
+        resistor_h(s, 100, 36, 'res_r10k')
+        s.val('C', 118, 16, vals['R10K'], 'R:R10K')
     p('rail', 'M150,36 H720', '#7a6a4c', 2, extra=' stroke-dasharray="6 5"')
     p('rail_bottom', 'M150,400 H260', '#7a6a4c', 2, extra=' stroke-dasharray="6 5"')
     p('wire_static_rail', 'M200,36 V60 M200,381 V400 M560,36 V60 M680,36 V183', '#7a6a4c', 3)
     p('wire_INPUT', 'M43,150 H66 M102,150 H140 V208 H164 M43,290 H66 M102,290 H140 V232 H164')
     p('wire_V1', 'M200,96 V184 M200,130 H234 M246,130 H362 M300,130 V80 H334 M346,80 H404 V130 M200,345 V256 M200,330 H234 M246,330 H362')
     p('wire_V1-m', 'M398,130 H410 M446,130 H480 V215 M398,330 H410 M446,330 H480 V215 M480,215 H528')
-    p('wire_V2', 'M560,96 V183 M560,120 H610 V215 H648 M680,257 V275 M680,275 H720')
-    p('wire_OUT', 'M756,275 H985 M800,275 V312 M870,275 V312 M940,275 V312')
+    p('wire_V2', 'M560,96 V183 M560,120 H610 V215 H648 M680,257 V275 M680,275 H730 V470')
+    # the stack, along y=470 under the cathode follower: C250T / C500T and R56K / R33 from the follower's cathode, C02A across the treble and bass pots, C02B across the middle
+    p('wire_OUT', 'M730,420 H764 M776,420 H920 M920,420 V427 M730,470 H760 M796,470 H830 M830,470 H870 M882,470 H920 M920,463 V502 M920,538 V582 '
+      'M830,470 V594 M830,606 V600 H902 M938,445 H1010 M980,445 V470')
     p('wire_static', 'M236,220 H270 V235 M262,235 H290 M262,235 V245 M262,281 V296 H290 V266 M290,235 V254 M380,148 V165 M380,348 V362 '
       'M140,150 V144 M140,108 V96 M140,290 V300 M140,336 V346 M560,257 V265 M545,265 H575 M545,265 V275 M545,311 V325 H575 V295 M560,325 V330 M575,265 V283 '
-      'M680,290 V275 M680,326 V340 M800,348 V362 M870,348 V362 M940,348 V362', '#5a4d3a', 3)
-    for gx, gy in ((140, 96), (140, 346), (380, 165), (380, 362), (276, 296), (560, 330), (680, 340), (800, 362), (870, 362), (940, 362)):
+      'M680,290 V275 M680,326 V340 M920,538 V560 M920,618 V636 M980,506 V520', '#5a4d3a', 3)
+    for gx, gy in ((140, 96), (140, 346), (380, 165), (380, 362), (276, 296), (560, 330), (680, 340), (920, 636), (980, 520)):
         ground(s, gx, gy)
     s.ellipse('jack_BRIGHT', 30, 150, 13, 13, s.rad(30, 150, 13, [(0, '#d9d0b8'), (1, '#5f5846')]), '#9a8760', 1.5)
     s.ellipse('jack_BRIGHT_hole', 30, 150, 5, 5, '#14110d', '#3b3329', 1)
@@ -215,14 +221,16 @@ def two_channel_preamp(amp_id):
     resistor_v(s, 560, 60, 'res_p2a')
     resistor_v(s, 545, 275, 'res_k2a')
     resistor_v(s, 680, 290, 'res_cf')
-    resistor_h(s, 720, 275, 'res_56k')
+    resistor_h(s, 760, 470, 'res_r56k')
+    resistor_v(s, 980, 470, 'res_rpi')
     cap(s, 240, 130, 'cap_cb')
     cap(s, 240, 330, 'cap_cn')
     cap(s, 340, 80, 'cap_bright')
     cap_h(s, 290, 260, 'cap_k1')
     cap_h(s, 575, 289, 'cap_k2a')
-    cap(s, 835, 275, 'cap_tb')
-    cap(s, 905, 275, 'cap_tm')
+    cap(s, 770, 420, 'cap_ct')
+    cap(s, 876, 470, 'cap_ca')
+    cap_h(s, 830, 600, 'cap_cm')
     bulb(s, 200, 220, 1.125, 'V1', 'V1', pi=True, label=tube_model(amp_id, 'V1A') or '12AX7')
     bulb(s, 560, 215, 1.0, 'V2', 'V2', label=tube_model(amp_id, 'V2A') or '12AX7')
     bulb(s, 680, 215, 1.0, 'V2B', 'V2B', label='CF')
@@ -230,18 +238,22 @@ def two_channel_preamp(amp_id):
     pot(s, 380, 330, 'volume2', 1.0, 0.5)
     anchor(s, 'volume', 440, 176)
     anchor(s, 'volume2', 440, 376)
-    pot(s, 800, 330, 'treble', 1.0, 0.6)
-    pot(s, 870, 330, 'middle', 1.0, 0.5)
-    pot(s, 940, 330, 'bass', 1.0, 0.5)
+    pot(s, 920, 445, 'treble', 1.0, 0.6)
+    pot(s, 920, 520, 'bass', 1.0, 0.5)
+    pot(s, 920, 600, 'middle', 1.0, 0.5)
+    anchor(s, 'treble', 870, 392)
+    anchor(s, 'bass', 980, 548)
+    anchor(s, 'middle', 980, 628)
     for kind, x, y, names in (('C', 84, 136, ('R68_B', 'R68_B1')), ('C', 84, 276, ('R68_N', 'R68_N1')), ('L', 150, 128, ('RLEAK_B',)), ('L', 150, 320, ('RLEAK_N',)),
                               ('L', 212, 80, ('R_PB',)), ('L', 212, 365, ('R_PN',)), ('C', 240, 106, ('C_B',)), ('C', 240, 306, ('C_N',)), ('C', 340, 56, ('C_BRIGHT',)),
                               ('R', 252, 263, ('RK_N', 'RK1')), ('L', 302, 262, ('CK_N', 'CK1')), ('C', 428, 116, ('R470_B', 'R270_B')), ('C', 428, 316, ('R470_N', 'R270_N')),
                               ('L', 572, 80, ('R_P2A',)), ('R', 533, 293, ('RK2A',)), ('L', 588, 289, ('CK2A',)), ('L', 692, 308, ('R100K', 'R13')),
-                              ('C', 738, 260, ('R56K', 'R33')), ('C', 835, 256, ('C02A', 'C022A')), ('C', 905, 256, ('C02B', 'C022B'))):
+                              ('C', 778, 456, ('R56K', 'R33')), ('C', 876, 444, ('C02A', 'C022A')), ('L', 846, 603, ('C02B', 'C022B')), ('C', 770, 394, ('C250T', 'C500T')),
+                              ('L', 992, 492, ('RPI',))):
         text = v(*names)
         if text:
             s.val(kind, x, y, text, comp_of(amp_id, vals, names))
-    s.path('next_power', 'M985,267 V283 L1007,275 Z', '#8c7a55', 1.5, s.lin(0, 267, 0, 283, [(0, '#d9b866'), (1, '#8a6d2c')]))
+    s.path('next_power', 'M1010,437 V453 L1032,445 Z', '#8c7a55', 1.5, s.lin(0, 437, 0, 453, [(0, '#d9b866'), (1, '#8a6d2c')]))
     return s
 
 
@@ -520,7 +532,7 @@ def fender_two_channel_preamp(amp_id):
         if param in ui:
             pot(s, x, 460, param, 1.0, 0.5)
     for kind, x, y, names in (('L', 212, 66, ('R4',)), ('L', 692, 66, ('R11',)), ('R', 173, 214, ('R5',)), ('L', 227, 230, ('C1',)), ('C', 240, 36, ('C2',)),
-                              ('L', 212, 316, ('R16',)), ('L', 692, 316, ('R29',)), ('R', 173, 464, ('R17',)), ('L', 227, 480, ('C6',)), ('C', 240, 286, ('C7',))):
+                              ('L', 212, 316, ('R16',)), ('L', 692, 316, ('R29', 'R22')), ('R', 173, 464, ('R17',)), ('L', 227, 480, ('C6',)), ('C', 240, 286, ('C7',))):
         text = next((vals[n] for n in names if n in vals), None)
         if text:
             s.val(kind, x, y, text, comp_of(amp_id, vals, names))

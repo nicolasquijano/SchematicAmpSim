@@ -409,6 +409,7 @@ class Chain:
             parts.append(('opamp', cx, cy, t))
 
         arrow = (0, 0)
+        drawn_loops = set()
         for i, (key, path, br) in enumerate(segs):
             oy = row[i] * ROW_H
             prev = self.chain[i - 1][0] if i > 0 else None
@@ -429,9 +430,11 @@ class Chain:
                 wire(key, 'M%g,%g H%g' % (x0, yo, sx))
             nodes = ([path[0][1]] + [n for _, _, n in path]) if path else []
             xcur = sx
+            node_x = {}
             for k, n in enumerate(nodes):
                 nb = br.get(n, [])
                 slot = max(16, W_NODE * len(nb))
+                node_x[n] = xcur + slot / 2
                 wire(key, 'M%g,%g H%g' % (xcur, yo, xcur + slot))
                 for j, (seq, gnd, top) in enumerate(nb):
                     hang(xcur + slot / max(1, len(nb)) * (j + 0.5), yo, seq, gnd, top, key)
@@ -466,6 +469,21 @@ class Chain:
                         wire(key, 'M%g,%g H%g M%g,%g H%g' % (xcur, yo, xm - 6, xm + 6, yo, xcur + w))
                         parts.append(('cap_v', xm, yo, e['name'], e['val']))
                     xcur += w
+            # a part a preset changes that sits across two nodes of the path (a bright cap across a resistor): a loop above the path
+            changed = {n for v in self.d.get('preamp_voicings', []) for pos in v['positions'] for n in pos.get('factors', {})}
+            onp = {id(e) for e, _, _ in path}
+            loops = 0
+            for e in net.elems:
+                if id(e) in onp or e['name'] not in changed or e['type'] not in ('R', 'C') or net.is_short(e) or e['name'] in drawn_loops:
+                    continue
+                if e['a'] in node_x and e['b'] in node_x and e['a'] not in GND and e['b'] not in GND and abs(node_x[e['a']] - node_x[e['b']]) >= 36:
+                    drawn_loops.add(e['name'])
+                    x1, x2 = sorted((node_x[e['a']], node_x[e['b']]))
+                    yl, xm = yo - 40 - 30 * loops, (x1 + x2) / 2
+                    loops += 1
+                    gap = 18 if e['type'] == 'R' else 6
+                    wire(key, 'M%g,%g V%g H%g M%g,%g H%g V%g' % (x1, yo, yl, xm - gap, xm + gap, yl, x2, yo))
+                    parts.append(('res_h', xm - 18, yl, e['name'], e['val']) if e['type'] == 'R' else ('cap_v', xm, yl, e['name'], e['val']))
             if i < n_tubes:
                 tt = self.chain[i][0]
                 cyi = CY + oy + ((14 if tt.get('inv') else -14) if tt.get('opamp') else 0)  # an op-amp takes the signal on its + input, above the middle (an inverting stage on the - input)
