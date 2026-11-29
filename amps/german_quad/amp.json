@@ -152,8 +152,28 @@
    "full_scale": 200
   },
   {
+   "label": "M1",
+   "node": "pm1",
+   "full_scale": 200
+  },
+  {
+   "label": "Tb",
+   "node": "pb",
+   "full_scale": 200
+  },
+  {
+   "label": "Tc",
+   "node": "pt",
+   "full_scale": 200
+  },
+  {
    "label": "V2",
    "node": "p2",
+   "full_scale": 200
+  },
+  {
+   "label": "VL",
+   "node": "pL",
    "full_scale": 200
   },
   {

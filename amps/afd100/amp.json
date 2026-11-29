@@ -68,7 +68,7 @@
   "probes": [
     { "label": "V5", "node": "p5", "full_scale": 37.6 },
     { "label": "V6", "node": "p6b", "full_scale": 221 },
-    { "label": "V7", "node": "h5", "full_scale": 120 },
+    { "label": "V7", "node": "p7a", "full_scale": 120 },
     { "label": "V8", "node": "p8", "full_scale": 61.2 },
     { "label": "OUT", "node": "mo", "full_scale": 7.22 }
   ],

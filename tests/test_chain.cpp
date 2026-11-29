@@ -443,3 +443,30 @@ TEST_CASE("the circuit page's meters, calibrated on a loud signal", "[.calibrate
         for (const auto& p : def.powerProbes) std::printf("CAL %s %s %g %g\n", id.c_str(), p.label.c_str(), at < n ? m[at] : 0.0f, p.fullScale), ++at;
     }
 }
+// Prints, for every amp and every factory preset's channel (jack and switches), how far a guitar signal drives each stage's meter (1 = the probe's full scale):
+// a stage whose wires stay grey on the circuit page shows up as a level near 0 although the signal goes through it. All the gains at 0.7.
+TEST_CASE("the circuit page's meters in every channel of every preset", "[.levels]") {
+    for (const auto& id : embeddedAmpIds()) {
+        const AmpDef def = loadEmbeddedAmp(id);
+        if (def.probes.empty() || def.nam) continue;
+        for (const auto& pr : def.presets) {
+            Chain chain(def, kFs);
+            auto s = defaults(def);
+            for (std::size_t k = 0; k < def.preamp.knobs.size(); ++k) s.knobs[k] = def.preamp.knobs[k].name == "master" ? 0.5 : 0.7;
+            s.selectors.assign(def.preamp.selectors.size(), 0);
+            for (const auto& [name, pos] : pr.selectors)
+                for (std::size_t q = 0; q < def.preamp.selectors.size(); ++q)
+                    if (def.preamp.selectors[q].name == name) s.selectors[q] = std::size_t(pos);
+            for (std::size_t j = 0; j < def.preamp.jacks.size(); ++j)
+                if (def.preamp.jacks[j].name == pr.jack) s.jack = j;
+            chain.setSettings(s);
+            float m[24];
+            run(chain, sine(220.0, 0.15, 14400));
+            (void)chain.takeMeters(m, 24);
+            run(chain, sine(220.0, 0.15, 14400));
+            const std::size_t n = chain.takeMeters(m, 24);
+            std::size_t at = 1;
+            for (const auto& p : def.probes) std::printf("LVL %s | %s | %s %g\n", id.c_str(), pr.name.c_str(), p.label.c_str(), at < n ? m[at] : 0.0f), ++at;
+        }
+    }
+}

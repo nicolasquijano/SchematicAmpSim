@@ -58,9 +58,9 @@
     "selectors": { "channel": 2, "master": 0, "bright": 0 } }
  ],
   "probes": [
-    { "label": "V1", "node": "p1b", "full_scale": 27.5 },
+    { "label": "V1", "node": "p1a", "full_scale": 27.5 },
     { "label": "V2", "node": "p2b", "full_scale": 114 },
-    { "label": "V3", "node": "x3", "full_scale": 114 },
+    { "label": "V3", "node": "p3a", "full_scale": 114 },
     { "label": "V4", "node": "p4b", "full_scale": 91.4 },
     { "label": "OUT", "node": "pa", "full_scale": 8.44 }
   ],

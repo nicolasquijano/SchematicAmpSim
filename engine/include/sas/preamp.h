@@ -159,11 +159,19 @@ private:
         std::size_t stage = 0;
         Node node = 0;
         double fullScale = 1.0, dc = 0.0, peak = 0.0;
+        // The same node name in other stages' netlists (the channels of an amp each have their own stage with the same names): the meter reads the one of the stage
+        // that is on.
+        std::vector<std::pair<std::size_t, Node>> alts;
     };
     void trackProbes() {
         for (Probe& p : probes_) {
             if (p.stage == static_cast<std::size_t>(-1)) continue;
-            const double v = stages_[p.stage].solver.voltage(p.node);
+            std::size_t st = p.stage;
+            Node nd = p.node;
+            if (!stages_[st].active)
+                for (const auto& [as, an] : p.alts)
+                    if (stages_[as].active) { st = as; nd = an; break; }
+            const double v = stages_[st].solver.voltage(nd);
             p.dc += dcCoef_ * (v - p.dc);
             p.peak = std::max(p.peak, std::abs(v - p.dc));
         }

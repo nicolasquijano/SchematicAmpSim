@@ -213,11 +213,13 @@ Preamp::Preamp(const AmpDef& def, double fs, double railVolts, bool useTables, b
         const auto addProbe = [&](const std::string& node, double fullScale) {
             for (std::size_t i = 0; i < mainStages_; ++i)
                 if (nets[i].nodes.count(node)) {
-                    probes_.push_back({i, nets[i].node(node), fullScale, stages_[i].solver.voltage(nets[i].node(node)), 0.0});
+                    probes_.push_back({i, nets[i].node(node), fullScale, stages_[i].solver.voltage(nets[i].node(node)), 0.0, {}});
+                    for (std::size_t j = i + 1; j < mainStages_; ++j)
+                        if (nets[j].nodes.count(node)) probes_.back().alts.emplace_back(j, nets[j].node(node));
                     return;
                 }
             // Not in this variant's netlists (a finer-split Eco preamp may leave a node out): the meter stays at zero, so the stages keep their places.
-            probes_.push_back({static_cast<std::size_t>(-1), 0, fullScale, 0.0, 0.0});
+            probes_.push_back({static_cast<std::size_t>(-1), 0, fullScale, 0.0, 0.0, {}});
         };
         for (const auto& pr : def.probes) addProbe(pr.node, pr.fullScale);
         if (probes_.empty()) addProbe(pd.outputNode, 20.0);

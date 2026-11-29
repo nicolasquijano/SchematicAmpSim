@@ -40,7 +40,7 @@
  "preamp_voicings": [
    {"name": "cathode_bypass", "label": "CATHODE BYPASS", "positions": [
      {"label": "Stock"},
-     {"label": "Tight", "factors": {"CK1B": 0.1}}]},
+     {"label": "Tight", "factors": {"CK1B": 0.1, "CK1": 0.1, "CK2A": 0.1, "CK3A": 0.1}}]},
    {"name": "gain_stages", "label": "GAIN STAGES", "positions": [
      {"label": "Stock"},
      {"label": "Cleaner", "factors": {"R4B": 0.5}},
@@ -61,9 +61,9 @@
     "selectors": { "channel": 2, "master": 0, "bright": 0 } }
  ],
   "probes": [
-    { "label": "V1", "node": "p1b", "full_scale": 27.5 },
+    { "label": "V1", "node": "p1a", "full_scale": 27.5 },
     { "label": "V2", "node": "p2b", "full_scale": 114 },
-    { "label": "V3", "node": "x3", "full_scale": 114 },
+    { "label": "V3", "node": "p3a", "full_scale": 114 },
     { "label": "V4", "node": "p4b", "full_scale": 91.4 },
     { "label": "OUT", "node": "pa", "full_scale": 8.44 }
   ],
