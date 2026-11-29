@@ -1,0 +1,60 @@
+* German Fireball preamp, STAGE 2 of 3: V6A (lead), V6B, the tone stack, the Clean / Lead output relay with LEAD VOLUME, up to the grid of V7A (the follower): R33 and the
+* grid leak R36 are repeated as its load. n6 (V5B's coupling, stage 1) arrives through VL6. V6A..V6B draw 2.02 mA: the supply is scaled to it (see stage 1).
+* Units: k M, m u n p. Node "0" is ground.
+
+V VRAIL x 401.5 450
+R R85b x nL 11.94k
+C CE3b nL 0 3.937u
+
+S VL6 n6 1 0
+
+R SW_RE3B_L n6 a7 1e12
+C C7 a7 a8 2.2n
+R R13 a8 g6 330k
+R R14 g6 0 100k
+C C8 g6 0 470p
+T V6A g6 p3 k3 12AX7
+R R16 nL p3 330k
+R R15 k3 0 3.3k
+C CE4 k3 0 1u
+C C9 p3 u9 47n
+R R18 u9 0 470k
+R R17 u9 lc 220k
+
+
+R SW_RE3B_C n6 e11 1
+R R11 e11 cc 1M
+R R12 cc 0 470k
+
+R SW_RE3A_L lc r20 1e12
+R SW_RE3A_C cc r20 1
+R R20 r20 g7 100k
+R R19 g7 0 1M
+T V6B g7 p4 k4 12AX7
+R R22 nL p4 100k
+R R21 k4 0 1.5k
+C CE5 k4 0 22u
+
+C C10 p4 sin 100n
+C C12 sin tt 150p
+R VR5T tt w5 1
+R VR5B w5 b2 1
+R R25 sin b1 100k
+C C13 b1 b2 22n
+C C14 b1 c1 15n
+R VR3 b2 c1 1
+R R24 sin e1 100k
+R R23 e1 0 2.2M
+C C15 e1 c1 6.8n
+R VR4 c1 0 1
+
+R R27 w5 m1 220k
+R R28 m1 0 220k
+R R29 w5 lm 220k
+R R30 lm lt 220k
+R VR6T lt w6 1
+R VR6B w6 0 1
+R SW_RE5A_C m1 ro 1
+R SW_RE5A_L w6 ro 1e12
+R R33 ro g8 220k
+R R36 g8 0 470k

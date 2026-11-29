@@ -69,6 +69,10 @@
   ],
  "preamp": {
   "netlist": "preamp.net",
+  "stages": [
+   {"netlist": "stage2.net", "links": [{"stage": 0, "from": "n6", "source": "VL6"}]},
+   {"netlist": "stage3.net", "links": [{"stage": 1, "from": "ro", "source": "VL7"}]}
+  ],
   "tolerance": 2e-06,
   "rail_source": "VRAIL",
   "input_source": "VIN",

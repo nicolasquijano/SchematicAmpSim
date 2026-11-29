@@ -150,8 +150,20 @@ int main(int argc, char** argv) {
         {"lead shifts+bright", 0, 0.15, {{"lead_drive", 0.6}}, {{0, 1}, {1, 1}, {2, 1}, {4, 1}}},
         {"lead boost", 0, 0.15, {{"lead_drive", 0.6}}, {{0, 1}, {5, 1}}},
     };
+    // The German Fireball (one jack; selector 0: channel Clean 0 / Lead 1).
+    const std::vector<Case> fbCases = {
+        {"silence (hum only)", 0, 0.0, {}, {{0, 0}}},
+        {"clean low", 0, 0.05, {{"clean_gain", 0.3}}, {{0, 0}}},
+        {"clean hot", 0, 0.3, {{"clean_gain", 0.9}}, {{0, 0}}},
+        {"clean tone up", 0, 0.1, {{"clean_gain", 0.5}, {"bass", 0.9}, {"treble", 0.9}}, {{0, 0}}},
+        {"lead low", 0, 0.05, {{"lead_gain", 0.2}}, {{0, 1}}},
+        {"lead mid", 0, 0.15, {{"lead_gain", 0.5}}, {{0, 1}}},
+        {"lead hot", 0, 0.3, {{"lead_gain", 0.9}, {"volume", 0.9}}, {{0, 1}}},
+        {"lead tone up", 0, 0.15, {{"lead_gain", 0.5}, {"bass", 0.9}, {"treble", 0.9}}, {{0, 1}}},
+        {"lead tone down", 0, 0.15, {{"lead_gain", 0.5}, {"bass", 0.1}, {"middle", 0.1}, {"treble", 0.1}}, {{0, 1}}},
+    };
     const std::string ampId = argv[1];
-    const auto& cases = ampId == "superlead_100" ? slCases : ampId == "modbe_100" ? mbCases : ampId == "jcm800_2203" ? jcmCases : ampId == "lead_c_plus" ? lcCases : svtCases;
+    const auto& cases = ampId == "superlead_100" ? slCases : ampId == "modbe_100" ? mbCases : ampId == "jcm800_2203" ? jcmCases : ampId == "lead_c_plus" ? lcCases : ampId == "german_fireball" ? fbCases : svtCases;
     std::printf("%-22s %9s %9s %9s %8s\n", "case", "level d", "band max", "wave err", "fails");
     for (const auto& c : cases) {
         std::vector<std::vector<double>> out(2);

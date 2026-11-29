@@ -1,0 +1,30 @@
+* German Fireball preamp, STAGE 3 of 3: V7A (cathode follower, effects send), V7B (the loop in bypass) and the MASTER. The tone stack's output ro (stage 2) arrives through VL7
+* into R33 and the grid leak R36 (repeated here). V7A + V7B draw 2.98 mA of the rail: the rail source is scaled to it (see stage 1). The phase inverter's grid network
+* R_PIL loads the wiper of the MASTER; the engine hands y to the power amp as an ideal voltage, so that load is put here.
+
+V VRAIL x 272.1 450
+
+S VL7 ro 1 0
+
+R R33 ro g8 220k
+R R36 g8 0 470k
+T V7A g8 p5 k5 12AX7
+R R38 x p5 100k
+C C16 x p5 100n
+R R37 k5 0 1.5k
+C CE6 k5 f1 4.7u
+R R39 f1 0 47k
+R R40 f1 g9 0.1
+R R43 g9 0 100k
+T V7B g9 p6 k6 12AX7
+R R45 x p6 100k
+R R44 k6 0 1.5k
+C CE7 k6 0 22u
+C C30 p6 o1 100n
+
+* MASTER: R46 into P17 (1MB), its wiper is the preamp's output.
+R R46 o1 mt 100k
+R VR17T mt y 1
+R VR17B y 0 1
+* The phase inverter's grid network (C31, then R49 100k into the tail) loads the wiper of the MASTER; the engine hands y to the power amp as an ideal voltage, so that load is put here.
+R R_PIL y 0 100k
