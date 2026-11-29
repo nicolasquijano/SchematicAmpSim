@@ -296,28 +296,37 @@ def orange_preamp(amp_id='orange_or120'):
 
 
 def hiwatt_preamp(amp_id='hiwatt_dr103'):
-    """The Hiwatt DR103: bright and normal channels (grids straight to the jacks), the two halves of V2 with joined plates, the passive tone stack,
-    the master volume and V3a."""
+    """The Hiwatt DR103 preamp part by part: bright and normal channels (grids straight to the jacks), the two halves of V2 with joined plates, the passive tone stack
+    (C1000T, C220T, R220, the treble, mid and bass pots, R22A, C1000M and the R100L / C47A / C47B network), the master volume and V3a. (Left out: the pickup and
+    cable network and the supply filter.)"""
     vals = netlist_values(amp_id)
 
     def v(*names):
         return next((vals[n] for n in names if n in vals), None)
 
-    s = Svg(1140, 430)
+    def lab(name, kind, x, y):
+        if name in vals:
+            s.val(kind, x, y, vals[name], '%s:%s' % (_TYPES[(amp_id, name)], name))
+
+    s = Svg(1260, 700)
     p = s.path
-    p('rail', 'M150,36 H1050', '#7a6a4c', 2, extra=' stroke-dasharray="6 5"')
+    p('rail', 'M150,36 H1150', '#7a6a4c', 2, extra=' stroke-dasharray="6 5"')
     p('rail_bottom', 'M150,400 H260', '#7a6a4c', 2, extra=' stroke-dasharray="6 5"')
-    p('wire_static_rail', 'M200,36 V60 M200,381 V400 M560,36 V60 M1000,36 V60', '#7a6a4c', 3)
+    p('wire_static_rail', 'M200,36 V60 M200,381 V400 M560,36 V60 M1080,36 V60', '#7a6a4c', 3)
     p('wire_INPUT', 'M43,150 H140 V208 H164 M43,290 H140 V232 H164')
     p('wire_V1', 'M200,96 V184 M200,130 H234 M246,130 H362 M200,345 V256 M200,330 H234 M246,330 H362')
     p('wire_V1-m', 'M398,130 H480 V215 M398,330 H480 V215 M480,215 H528')
-    p('wire_V2', 'M560,96 V183 M560,120 H606 M618,120 H882 M700,120 V172 M770,120 V172 M840,120 V172 M918,120 H940 V215 H968')
-    p('wire_V3', 'M1000,96 V183 M1000,120 H1034')
-    p('wire_OUT', 'M1046,120 H1110')
+    # V2's plate through C1000T into the stack, which runs along y=470 to the right; the master and V3a follow
+    p('wire_V2', 'M560,96 V183 M560,120 H606 M618,120 H660 V470 M600,120 V590 M660,470 H694 M706,470 H760 M760,470 H782 M818,470 H860 M680,520 H860')
+    p('wire_TONE', 'M660,470 V520 H680 M860,520 V470 M860,470 H880 M916,470 H960 M960,470 V520 M960,556 V590 M1000,500 V544 M960,500 H1000 M1000,556 V580 H960 '
+      'M800,452 V400 H830 M866,400 H900 M900,400 H922 '
+      'M600,590 H700 M736,590 H860 M860,590 H902 M914,590 H960 M860,590 V620 M860,632 V646')
+    p('wire_V3', 'M1080,96 V183 M1080,120 H1114 M958,400 H1020 V215 H1048')
+    p('wire_OUT', 'M1126,120 H1220')
     p('wire_static', 'M236,220 H270 V235 M262,235 H290 M262,235 V245 M262,281 V296 H290 V266 M290,235 V254 M380,148 V165 M380,348 V362 '
       'M140,150 V144 M140,108 V96 M140,290 V300 M140,336 V346 M560,257 V265 M545,265 H575 M545,265 V275 M545,311 V325 H575 V295 M560,325 V330 M575,265 V283 '
-      'M700,208 V222 M770,208 V222 M840,208 V222 M900,138 V152 M1000,257 V270 M1000,306 V320', '#5a4d3a', 3)
-    for gx, gy in ((140, 96), (140, 346), (380, 165), (380, 362), (276, 296), (560, 330), (700, 222), (770, 222), (840, 222), (900, 152), (1000, 320)):
+      'M1080,257 V270 M1080,306 V320 M940,418 V430 M960,646 V664 M860,646 V656 M960,590 V610 M960,646 V664', '#5a4d3a', 3)
+    for gx, gy in ((140, 96), (140, 346), (380, 165), (380, 362), (276, 296), (560, 330), (1080, 320), (940, 430), (960, 664), (860, 656)):
         ground(s, gx, gy)
     s.ellipse('jack_BRIGHT', 30, 150, 13, 13, s.rad(30, 150, 13, [(0, '#d9d0b8'), (1, '#5f5846')]), '#9a8760', 1.5)
     s.ellipse('jack_BRIGHT_hole', 30, 150, 5, 5, '#14110d', '#3b3329', 1)
@@ -330,33 +339,47 @@ def hiwatt_preamp(amp_id='hiwatt_dr103'):
     resistor_v(s, 262, 245, 'res_k1')
     resistor_v(s, 560, 60, 'res_p2')
     resistor_v(s, 545, 275, 'res_k2')
-    resistor_v(s, 1000, 60, 'res_p3')
-    resistor_v(s, 1000, 270, 'res_k3')
+    resistor_v(s, 1080, 60, 'res_p3')
+    resistor_v(s, 1080, 270, 'res_k3')
     cap(s, 240, 130, 'cap_cb')
     cap(s, 240, 330, 'cap_cn')
     cap_h(s, 290, 260, 'cap_k1')
     cap_h(s, 575, 289, 'cap_k2')
     cap(s, 612, 120, 'cap_t')
-    cap(s, 1040, 120, 'cap_out')
+    cap(s, 1120, 120, 'cap_out')
     bulb(s, 200, 220, 1.125, 'V1', 'V1', pi=True, label='12AX7')
     bulb(s, 560, 215, 1.0, 'V2', 'V2', label='12AX7x2')
-    bulb(s, 1000, 215, 1.0, 'V3', 'V3', label='12AX7')
+    bulb(s, 1080, 215, 1.0, 'V3', 'V3', label='12AX7')
     pot(s, 380, 130, 'volume', 1.0, 0.5)
     pot(s, 380, 330, 'volume2', 1.0, 0.5)
     anchor(s, 'volume', 440, 176)
     anchor(s, 'volume2', 440, 376)
-    pot(s, 700, 190, 'treble', 1.0, 0.6)
-    pot(s, 770, 190, 'middle', 1.0, 0.5)
-    pot(s, 840, 190, 'bass', 1.0, 0.5)
-    pot(s, 900, 120, 'master', 1.0, 0.7)
+    # the stack
+    cap(s, 700, 470, 'cap_c220t')
+    pot(s, 800, 470, 'treble', 1.0, 0.6)
+    resistor_h(s, 680, 520, 'res_r220')
+    resistor_h(s, 880, 470, 'res_r22a')
+    pot(s, 960, 538, 'middle', 1.0, 0.5)
+    cap_h(s, 1000, 550, 'cap_c1000m')
+    pot(s, 960, 628, 'bass', 1.0, 0.5)
+    resistor_h(s, 700, 590, 'res_r100l')
+    cap(s, 908, 590, 'cap_c47a')
+    cap_h(s, 860, 626, 'cap_c47b')
+    resistor_h(s, 830, 400, 'res_r22m')
+    pot(s, 940, 400, 'master', 1.0, 0.7)
+    anchor(s, 'treble', 850, 440)
+    anchor(s, 'middle', 1020, 538)
+    anchor(s, 'bass', 1020, 628)
+    anchor(s, 'master', 990, 380)
     for kind, x, y, names in (('L', 150, 128, ('RLEAK_B',)), ('L', 150, 320, ('RLEAK_N',)), ('L', 212, 80, ('R220B',)), ('L', 212, 365, ('R220N',)),
                               ('C', 240, 106, ('C_B',)), ('C', 240, 306, ('C_N',)), ('R', 252, 263, ('RK1',)), ('L', 302, 262, ('CK1',)), ('L', 572, 80, ('R100P',)),
-                              ('R', 533, 293, ('RK2A',)), ('L', 588, 289, ('CK2B',)), ('C', 612, 96, ('C1000T',)), ('L', 1012, 80, ('R100V',)), ('R', 988, 296, ('RK3',)),
-                              ('C', 1040, 96, ('C47O',))):
+                              ('R', 533, 293, ('RK2A',)), ('L', 588, 289, ('CK2B',)), ('C', 612, 96, ('C1000T',)), ('L', 1092, 80, ('R100V',)), ('R', 1068, 296, ('RK3',)),
+                              ('C', 1120, 96, ('C47O',)), ('C', 700, 444, ('C220T',)), ('C', 698, 506, ('R220',)), ('C', 898, 456, ('R22A',)), ('L', 1016, 550, ('C1000M',)),
+                              ('C', 718, 576, ('R100L',)), ('C', 908, 564, ('C47A',)), ('R', 844, 626, ('C47B',)), ('C', 848, 386, ('R22M',))):
         text = v(*names)
         if text:
             s.val(kind, x, y, text, comp_of(amp_id, vals, names))
-    s.path('next_power', 'M1110,112 V128 L1132,120 Z', '#8c7a55', 1.5, s.lin(0, 112, 0, 128, [(0, '#d9b866'), (1, '#8a6d2c')]))
+    s.path('next_power', 'M1200,112 V128 L1222,120 Z', '#8c7a55', 1.5, s.lin(0, 112, 0, 128, [(0, '#d9b866'), (1, '#8a6d2c')]))
     return s
 
 
@@ -675,6 +698,11 @@ POWER_SPECS = {
                         stop=('R3K32A', 'R3K32B'), screen=('R470A', 'R470B'),
                         nfb=([('R', 'RN1'), ('S', 'presence'), ('C', 'C2N2'), ('R', 'R27K4')], 'top')),
 }
+POWER_SPECS['hiwatt_dr103'] = dict(pi=('V4A', 'V4B'), cin='C9', rga='R100G', rgb='R1MG', rk='R22K', rt=None, cfb='C100N', rgnd=None, pres=None, tail='split',
+                                   rnref='R220C', hang=[(150, [('R', 'R2K2')]), (200, [('R', 'R470F'), ('C', 'C10N')]),
+                                                        (250, [('C', 'C100P'), ('K', 'presence'), ('R', 'R470W')])],
+                                   rpa='R82', rpb='R91', cpa='C47A', cpb='C47B', cx=None, rbias=('R100A', 'R100B'), bias=[[('R', 'R47K')], [('C', 'C100U')]],
+                                   stop=('R22A', 'R22B'), screen=('RS45', 'RS67'), nfb=([('R', 'R_NFB')], 'top'))
 POWER_SPECS['german_trio_ii'] = POWER_SPECS['german_quad'] = POWER_SPECS['german_trio']
 POWER_SPECS['bassman_5f6a'] = dict(pi=('V3A', 'V3B'), cin='C9', rga='R17', rgb='R19', rk='R16', rt='R20', cfb='C15', pres=('series', 'VR_PT', 'C_PRES'),
                                    rpa='R18', rpb='R21', cpa='C14', cpb='C16', cx=('C47P', 'plate'), rbias=('R220A', 'R220B'),
@@ -703,10 +731,10 @@ def classic_power(amp_id):
             if t[0] in ('R', 'C'):
                 vals[t[1]] = t[4]
                 _TYPES[(key, t[1])] = t[0]
-            elif t[0] in ('T', 'P') and len(t) >= 6:
-                model[t[1]] = t[5].replace('ECC83', '12AX7').replace('6L6GCDS', '6L6GC').replace('6550DS', '6550')
-                if t[0] == 'P':
-                    model['_power'] = model[t[1]]
+            elif t[0] == 'T' and len(t) >= 6:
+                model[t[1]] = t[5].replace('ECC83', '12AX7')
+            elif t[0] == 'P' and len(t) >= 7:  # P name grid plate screen cathode MODEL count
+                model['_power'] = t[6].replace('6L6GCDS', '6L6GC').replace('6550DS', '6550')
     s = Svg(1100, 820)
     p = s.path
 
@@ -738,7 +766,7 @@ def classic_power(amp_id):
     stat = []  # the dark wires
     grounds = []
     p('rail', 'M130,40 H700', '#7a6a4c', 2, extra=' stroke-dasharray="6 5"')
-    p('rail_bottom', 'M130,580 H700', '#7a6a4c', 2, extra=' stroke-dasharray="6 5"')
+    p('rail_bottom', 'M170,580 H700', '#7a6a4c', 2, extra=' stroke-dasharray="6 5"')
     p('wire_static_rail', 'M200,40 V80 M640,40 V56 M200,510 V580 M640,562 V580', '#7a6a4c', 3)
     p('wire_MASTER-2', 'M30,170 H84 M96,170 H168')
     p('wire_PHASE', 'M200,116 V134 M200,125 H334 M346,125 H560 M596,125 H668 M200,456 V474 M200,465 H334 M346,465 H560 M596,465 H668')
@@ -748,8 +776,14 @@ def classic_power(amp_id):
     p('ot_core', 'M906,140 V370 M914,140 V370', '#8c7a55', 3)
     s.ellipse('rail_tap', 820, 255, 4, 4, '#7a6a4c')
     # the common cathode, the tail bus f1 (R16, R17, R19), the feedback node f2 along the bottom and what hangs from it
-    stat += ['M200,212 V378', 'M200,300 H156', 'M120,300 H70', 'M110,170 V190', 'M110,226 V240 H70', 'M70,240 V380', 'M130,400 V420', 'M130,364 V356 H70',
-             'M70,416 V650', 'M130,420 H168', 'M130,420 V474', 'M130,486 V650', 'M70,650 H330']
+    split = sp.get('tail') == 'split'
+    if not split:
+        stat += ['M200,212 V378', 'M200,300 H156', 'M120,300 H70', 'M110,170 V190', 'M110,226 V240 H70', 'M70,240 V380', 'M130,400 V420', 'M130,364 V356 H70',
+                 'M70,416 V650', 'M130,420 H168', 'M130,420 V474', 'M130,486 V650', 'M70,650 H330']
+    else:  # the grid leaks go to nref (x=30, with its own resistor to ground), the cathodes' resistor to c1 (x=70, down to the bus along the bottom)
+        stat += ['M200,212 V378', 'M200,300 H156', 'M120,300 H70', 'M70,300 V650', 'M110,170 V190', 'M110,226 V240 H30', 'M30,240 V380', 'M130,400 V420',
+                 'M130,364 V356 H76 a6,6 0 0 1 -12,0 H30', 'M30,416 V424', 'M130,420 H168', 'M130,420 V474', 'M130,486 V650', 'M70,650 H330']
+        grounds.append((30, 424))
     # the stoppers, the screens, the cathodes, the transformer's centre tap and the secondary's ground
     stat += ['M640,56 V92', 'M640,92 V104 H670', 'M640,562 V526', 'M640,526 V490 H670', 'M700,167 V180', 'M700,423 V410', 'M880,255 H820', 'M940,320 V340']
     grounds += [(700, 180), (700, 410), (940, 340)]
@@ -811,6 +845,24 @@ def classic_power(amp_id):
     if sp.get('rgnd'):
         stat += ['M150,650 V670', 'M150,706 V716']
         grounds.append((150, 716))
+    hang_parts = []
+    for hx, chain in sp.get('hang', []):  # chains hanging from the bus: each part joined to the next, the last to ground
+        cur = 650
+        for kind, nm in chain:
+            if kind == 'R':
+                stat.append('M%d,%d V%d' % (hx, cur, cur + 8))
+                hang_parts.append((kind, nm, hx, cur + 8))
+                cur += 44
+            elif kind == 'C':
+                stat.append('M%d,%d V%d' % (hx, cur, cur + 10))
+                hang_parts.append((kind, nm, hx, cur + 16))
+                cur += 22
+            else:
+                stat.append('M%d,%d V%d' % (hx, cur, cur + 10))
+                hang_parts.append((kind, nm, hx, cur + 28))
+                cur += 46
+        stat.append('M%d,%d V%d' % (hx, cur, cur + 8))
+        grounds.append((hx, cur + 8))
     # the feedback from the secondary
     nfb_items = []
     if sp['nfb']:  # the parts along y=650 from the secondary to the node f2: resistors, capacitors, a knob in the line (K) or one that shunts it (S)
@@ -828,18 +880,31 @@ def classic_power(amp_id):
     for gx, gy in grounds:
         ground(s, gx, gy)
     # the parts
-    bulb(s, 200, 170, 1.0, 'PI_A', 'PHASE', label=model.get(sp['pi'][0]) or '12AX7')
+    bulb(s, 200, 170, 1.0, 'PI', 'PHASE', label=model.get(sp['pi'][0]) or '12AX7')
+    n0 = len(s.body)
     bulb(s, 200, 420, 1.0, 'PI_B', 'PHASE_B', flip=True, label=model.get(sp['pi'][1]) or '12AX7')
+    s.body[n0] = s.body[n0].replace('id="tube_PI_B', 'id="half_PI_B')  # the page counts one phase-inverter tube
     cap_v(sp['cin'], 90, 170)
     res_v(sp['rpa'], 200, 80)
     res_v(sp['rpb'], 200, 474)
     res_v(sp['rga'], 110, 190)
     res_v(sp['rgb'], 130, 364)
     res_h(sp['rk'], 120, 300)
-    res_v(sp['rt'], 70, 380)
+    if sp.get('rt'):
+        res_v(sp['rt'], 70, 380)
+    if sp.get('rnref'):
+        res_v(sp['rnref'], 30, 380)
     cap_d(sp['cfb'], 130, 480, 'R')
     if sp.get('rgnd'):
         res_v(sp['rgnd'], 150, 670)
+    for kind, nm, hx, hy in hang_parts:
+        if kind == 'R':
+            res_v(nm, hx, hy)
+        elif kind == 'C':
+            cap_d(nm, hx, hy, 'L')
+        else:
+            pot(s, hx, hy, nm, 1.0, 0.5)
+            anchor(s, nm, hx + 50, hy + 8)
     cap_v(sp['cpa'], 340, 125)
     cap_v(sp['cpb'], 340, 465)
     if cxn:
@@ -878,12 +943,114 @@ def classic_power(amp_id):
     return s
 
 
+def orange_power(amp_id='orange_or120'):
+    """The Orange OR120 power amp part by part: the input triode VL with its cathode (the feedback and the presence pot), the floating phase inverter VR whose plate and
+    cathode node m feed the two EL34 pairs through C68U / C68L, the bias network, the output transformer and the feedback from its secondary through R_NFB.
+    (Left out: the HT supply.)"""
+    vals, model = {}, {}
+    key = amp_id + ':power'
+    with open(os.path.join(ROOT, amp_id, 'poweramp.net'), encoding='utf-8') as f:
+        for ln in f:
+            t = ln.split()
+            if ln.lstrip().startswith('*') or len(t) < 5:
+                continue
+            if t[0] in ('R', 'C'):
+                vals[t[1]] = t[4]
+                _TYPES[(key, t[1])] = t[0]
+            elif t[0] in ('T', 'P') and len(t) >= 6:
+                model[t[1]] = t[5].replace('ECC83', '12AX7')
+    s = Svg(1100, 760)
+    p = s.path
+
+    def lab(name, kind, x, y):
+        v = vals.get(name)
+        if v is not None:
+            s.val(kind, x, y, v, '%s:%s' % (_TYPES[(key, name)], name))
+
+    def res_v(name, cx, y0):
+        resistor_v(s, cx, y0, 'res_' + name)
+        lab(name, 'L', cx + 12, y0 + 22)
+
+    def res_h(name, x0, cy):
+        resistor_h(s, x0, cy, 'res_' + name)
+        lab(name, 'C', x0 + 18, cy - 14)
+
+    def cap_v(name, cx, cy):
+        cap(s, cx, cy, 'cap_' + name)
+        lab(name, 'C', cx, cy - 26)
+
+    def cap_d(name, cx, cy, side='L'):
+        cap_h(s, cx, cy, 'cap_' + name)
+        lab(name, side, cx + 16 if side == 'L' else cx - 16, cy + 4)
+
+    p('rail', 'M130,40 H700', '#7a6a4c', 2, extra=' stroke-dasharray="6 5"')
+    p('rail_bottom', 'M560,580 H700', '#7a6a4c', 2, extra=' stroke-dasharray="6 5"')
+    p('wire_static_rail', 'M200,40 V80 M440,40 V80 M640,40 V56 M640,562 V580', '#7a6a4c', 3)
+    # the signal: in through R100G, VL's plate through C68P to VR's grid, VR's plate through C68U to the upper pair, its cathode node m through C68L to the lower pair
+    p('wire_MASTER-2', 'M30,250 H60 M96,250 H168')
+    p('wire_PHASE', 'M200,116 V214 M200,125 H314 M326,125 H380 V250 H408 M440,116 V214 M440,125 H494 M506,125 H560 M596,125 H668 '
+      'M440,356 H464 M476,356 H480 V465 H560 M596,465 H668')
+    p('wire_POWER', 'M700,89 V70 H860 V150 H880 M700,501 V540 H860 V360 H880 '
+      'M880,150 a15,15 0 0 1 0,30 a15,15 0 0 1 0,30 a15,15 0 0 1 0,30 a15,15 0 0 1 0,30 a15,15 0 0 1 0,30 a15,15 0 0 1 0,30 a15,15 0 0 1 0,30')
+    p('wire_SPEAKER', 'M940,200 H1020 V230 M940,200 a15,15 0 0 0 0,30 a15,15 0 0 0 0,30 a15,15 0 0 0 0,30 a15,15 0 0 0 0,30')
+    p('ot_core', 'M906,140 V370 M914,140 V370', '#8c7a55', 3)
+    s.ellipse('rail_tap', 820, 255, 4, 4, '#7a6a4c')
+    stat, grounds = [], []
+    # VL's cathode: R_NFB's node kl, its resistor RK1K5, the presence pot; VR's grid leak to m and its cathode resistor; m to ground
+    stat += ['M200,292 V300', 'M200,300 H170 V310', 'M170,346 V356', 'M200,300 H230 V310', 'M230,348 V366', 'M80,300 H200', 'M80,300 V650',
+             'M380,250 V280', 'M380,316 V356 H440', 'M440,292 V304', 'M440,340 V366', 'M440,402 V412']
+    grounds += [(170, 356), (230, 366), (440, 412)]
+    # the grid leaks to the bias bus, the bias branches (R22KB and C22B direct, R1K and C22A in a chain), the stoppers and the screens
+    stat += ['M530,125 V180', 'M530,216 V394', 'M530,465 V430',
+             'M530,250 H570', 'M606,250 H640 V270', 'M640,282 V298',
+             'M530,320 H570 V334', 'M570,346 V356',
+             'M530,380 H620 V388', 'M620,424 V434',
+             'M640,56 V92', 'M640,92 V104 H670', 'M640,562 V526', 'M640,526 V490 H670', 'M700,167 V180', 'M700,423 V410', 'M880,255 H820', 'M940,320 V340']
+    grounds += [(700, 180), (700, 410), (940, 340), (640, 298), (570, 356), (620, 434)]
+    stat += ['M940,260 H980 V650 H900', 'M900,650 H80']
+    p('wire_static_power', ' '.join(stat), '#5a4d3a', 3)
+    for gx, gy in grounds:
+        ground(s, gx, gy)
+    bulb(s, 200, 250, 1.0, 'PI', 'PHASE', label=model.get('VL') or '12AX7')
+    n0 = len(s.body)
+    bulb(s, 440, 250, 1.0, 'PI_B', 'PHASE_B', label=model.get('VR') or '12AX7')
+    s.body[n0] = s.body[n0].replace('id="tube_PI_B', 'id="half_PI_B')
+    res_h('R100G', 60, 250)
+    res_v('R100PL', 200, 80)
+    res_v('R100PR', 440, 80)
+    cap_v('C68P', 320, 125)
+    res_v('R1MG', 380, 280)
+    res_v('RK1K5', 170, 310)
+    pot(s, 230, 330, 'presence', 1.0, 0.5)
+    anchor(s, 'presence', 290, 345)
+    res_v('RK1K5B', 440, 304)
+    res_v('R100K', 440, 366)
+    cap_v('C68U', 500, 125)
+    cap_v('C68L', 470, 356)
+    res_v('R220U', 530, 180)
+    res_v('R220L', 530, 394)
+    res_h('R2K4_U', 560, 125)
+    res_h('R2K4_L', 560, 465)
+    # the bias bus branches: R1K into C22A, C22B, R22KB
+    res_h('R1K', 570, 250)
+    cap_d('C22A', 640, 276, 'L')
+    cap_d('C22B', 570, 340, 'L')
+    res_v('R22KB', 620, 388)
+    res_v('RS1', 640, 56)
+    res_v('RS2', 640, 526)
+    bulb(s, 700, 125, 1.0, 'PA', 'POWER_A', label='EL34')
+    bulb(s, 700, 465, 1.0, 'PB', 'POWER_B', flip=True, label='EL34')
+    res_h('R_NFB', 560, 650)
+    speaker(s, 1020, 230, 'p')
+    return s
+
+
 AMPS = {'bassbreaker_1830': (bassbreaker_preamp, lambda: tweed_5e3_power('bassbreaker_1830')),
         'deluxe_reverb': (lambda: fender_two_channel_preamp('deluxe_reverb'), None),
         'twin_65': (lambda: fender_two_channel_preamp('twin_65'), None),
         'ac30_normal': (ac30_preamp, None),
         'hiwatt_dr103': (hiwatt_preamp, None),
-        'orange_or120': (orange_preamp, None),
+        'orange_or120': (orange_preamp, orange_power),
         'tweed_5e3': (tweed_5e3_preamp, lambda: tweed_5e3_power('tweed_5e3')),
         'plexi_1959': (lambda: two_channel_preamp('plexi_1959'), lambda: classic_power('plexi_1959')),
         'jtm45': (lambda: two_channel_preamp('jtm45'), lambda: classic_power('jtm45')),

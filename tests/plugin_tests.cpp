@@ -4033,7 +4033,7 @@ TEST_CASE("the circuit page shows a live level for every stage of the amp", "[ui
     CHECK(page.hasDrawing());          // the British 800 has its schematic
     CHECK(page.wireCount() >= 6);      // a wire for every stage
     CHECK(page.hasPowerDrawing());
-    REQUIRE(page.potCount() == 5);     // treble, middle, bass and master, and the presence of the power amp, are knobs of the amp
+    REQUIRE(page.potCount() == 6);     // the preamp gain, treble, middle, bass and master, and the presence of the power amp, are knobs of the amp
     {
         const auto id = page.potParam(0).toRawUTF8();
         auto* param = p.apvts.getParameter(id);

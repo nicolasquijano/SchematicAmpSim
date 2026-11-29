@@ -36,7 +36,7 @@
 <linearGradient id="g33" x1="0" y1="240" x2="0" y2="282" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#4a4338"/><stop offset="1" stop-color="#16130f"/></linearGradient>
 </defs>
 <path id="rail" d="M130,40 H700" fill="none" stroke="#7a6a4c" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="6 5"/>
-<path id="rail_bottom" d="M130,580 H700" fill="none" stroke="#7a6a4c" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="6 5"/>
+<path id="rail_bottom" d="M170,580 H700" fill="none" stroke="#7a6a4c" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="6 5"/>
 <path id="wire_static_rail" d="M200,40 V80 M640,40 V56 M200,510 V580 M640,562 V580" fill="none" stroke="#7a6a4c" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
 <path id="wire_MASTER-2" d="M30,170 H84 M96,170 H168" fill="none" stroke="#6b5c44" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
 <path id="wire_PHASE" d="M200,116 V134 M200,125 H334 M346,125 H560 M596,125 H668 M200,456 V474 M200,465 H334 M346,465 H560 M596,465 H668" fill="none" stroke="#6b5c44" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
@@ -53,14 +53,14 @@
 <path id="ground_940_340" d="M932,340 H948 M935.2,345 H944.8 M938,350 H942" fill="none" stroke="#8c7a55" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
 <path id="ground_540_336" d="M532,336 H548 M535.2,341 H544.8 M538,346 H542" fill="none" stroke="#8c7a55" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
 <path id="ground_150_716" d="M142,716 H158 M145.2,721 H154.8 M148,726 H152" fill="none" stroke="#8c7a55" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
-<ellipse id="tube_PI_A-12AT7" cx="200" cy="170" rx="32" ry="32" fill="url(#g2)" stroke="#a08b63" stroke-width="2"/>
-<rect id="plate_PI_A" x="188" y="145" width="24" height="6" rx="1" fill="#9a917d" stroke="#5a5446" stroke-width="1"/>
-<path id="grid_PI_A" d="M182,170 H218" fill="none" stroke="#cdbd92" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="3 3"/>
+<ellipse id="tube_PI-12AT7" cx="200" cy="170" rx="32" ry="32" fill="url(#g2)" stroke="#a08b63" stroke-width="2"/>
+<rect id="plate_PI" x="188" y="145" width="24" height="6" rx="1" fill="#9a917d" stroke="#5a5446" stroke-width="1"/>
+<path id="grid_PI" d="M182,170 H218" fill="none" stroke="#cdbd92" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="3 3"/>
 <ellipse id="glow_PHASE" cx="200" cy="186" rx="16" ry="10" fill="url(#g3)" stroke="none" stroke-width="1"/>
-<path id="filament_PI_A" d="M192,186 H208" fill="none" stroke="#ffae42" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
-<path id="shine_PI_A" d="M178,158 A26,26 0 0 1 194,144" fill="none" stroke="#ffffff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" opacity="0.35"/>
-<rect id="base_PI_A" x="184" y="198" width="32" height="14" rx="3" fill="url(#g4)" stroke="#5a4d3a" stroke-width="1"/>
-<ellipse id="tube_PI_B-12AT7" cx="200" cy="420" rx="32" ry="32" fill="url(#g5)" stroke="#a08b63" stroke-width="2"/>
+<path id="filament_PI" d="M192,186 H208" fill="none" stroke="#ffae42" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+<path id="shine_PI" d="M178,158 A26,26 0 0 1 194,144" fill="none" stroke="#ffffff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" opacity="0.35"/>
+<rect id="base_PI" x="184" y="198" width="32" height="14" rx="3" fill="url(#g4)" stroke="#5a4d3a" stroke-width="1"/>
+<ellipse id="half_PI_B-12AT7" cx="200" cy="420" rx="32" ry="32" fill="url(#g5)" stroke="#a08b63" stroke-width="2"/>
 <rect id="plate_PI_B" x="188" y="439" width="24" height="6" rx="1" fill="#9a917d" stroke="#5a5446" stroke-width="1"/>
 <path id="grid_PI_B" d="M182,420 H218" fill="none" stroke="#cdbd92" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="3 3"/>
 <ellipse id="glow_PHASE_B" cx="200" cy="404" rx="16" ry="10" fill="url(#g6)" stroke="none" stroke-width="1"/>
@@ -118,14 +118,14 @@
 <rect id="res_R63" x="633" y="526" width="14" height="36" rx="3" fill="url(#g24)" stroke="#5a4630" stroke-width="1"/>
 <path id="res_R63_bands" d="M633,534 H647 M633,540 H647 M633,546 H647" fill="none" stroke="#7a3b1f" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
 <ellipse id="valL_18_470@R:R63" cx="652" cy="548" rx="1" ry="1" fill="none" stroke="none"/>
-<ellipse id="tube_PA-0" cx="700" cy="125" rx="32" ry="32" fill="url(#g25)" stroke="#a08b63" stroke-width="2"/>
+<ellipse id="tube_PA-6V6GT" cx="700" cy="125" rx="32" ry="32" fill="url(#g25)" stroke="#a08b63" stroke-width="2"/>
 <rect id="plate_PA" x="688" y="100" width="24" height="6" rx="1" fill="#9a917d" stroke="#5a5446" stroke-width="1"/>
 <path id="grid_PA" d="M682,125 H718" fill="none" stroke="#cdbd92" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="3 3"/>
 <ellipse id="glow_POWER_A" cx="700" cy="141" rx="16" ry="10" fill="url(#g26)" stroke="none" stroke-width="1"/>
 <path id="filament_PA" d="M692,141 H708" fill="none" stroke="#ffae42" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
 <path id="shine_PA" d="M678,113 A26,26 0 0 1 694,99" fill="none" stroke="#ffffff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" opacity="0.35"/>
 <rect id="base_PA" x="684" y="153" width="32" height="14" rx="3" fill="url(#g27)" stroke="#5a4d3a" stroke-width="1"/>
-<ellipse id="tube_PB-0" cx="700" cy="465" rx="32" ry="32" fill="url(#g28)" stroke="#a08b63" stroke-width="2"/>
+<ellipse id="tube_PB-6V6GT" cx="700" cy="465" rx="32" ry="32" fill="url(#g28)" stroke="#a08b63" stroke-width="2"/>
 <rect id="plate_PB" x="688" y="484" width="24" height="6" rx="1" fill="#9a917d" stroke="#5a5446" stroke-width="1"/>
 <path id="grid_PB" d="M682,465 H718" fill="none" stroke="#cdbd92" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="3 3"/>
 <ellipse id="glow_POWER_B" cx="700" cy="449" rx="16" ry="10" fill="url(#g29)" stroke="none" stroke-width="1"/>
