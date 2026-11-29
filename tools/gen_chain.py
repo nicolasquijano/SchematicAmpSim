@@ -168,7 +168,8 @@ class Net:
         return e['type'] == 'R' and e['val'] == '1' and e['name'] not in self.pots and not e['name'].startswith('VR')
 
     def touching(self, n):
-        return [e for e in self.elems if n in (e['a'], e['b']) and not self.is_open(e)]
+        skip = CHAIN_LEFT_OUT.get(self.amp_id, ())
+        return [e for e in self.elems if n in (e['a'], e['b']) and not self.is_open(e) and e['name'] not in skip]
 
     def out_node(self, t):
         return t['cath'] if t['plate'] in self.supply and not t.get('opamp') else t['plate']
@@ -273,15 +274,18 @@ def triangle(s, cx, cy, t):
 
 # tubes a channel's drawing leaves out when its netlists include the given stage: the chain follows the shortest way to the next grid, so a side stage that the
 # channel only loads (the clean stage next to the BE stages of the Mod BE) would take the place of the real next stage
-CHAIN_SKIP = {'modbe_100': ('stage2.net', {'V1B'}, {'R12'})}  # (the stage that makes the channel skip them, the tubes, the parts of those tubes the voicings change)
+CHAIN_SKIP = {'modbe_100': ('stage2.net', {'V1B'}, {'R12'}), 'superlead_100': ('stage2.net', {'V1A'}, set())}  # (the stage that makes the channel skip them, the tubes, the parts of those tubes the voicings change)
 
 
 # the switches an amp's drawing shows set to its longest path (the netlist's defaults are those of its first sound), for an amp without channels
-CHAIN_OVER = {'boutique_od': {'SW_CLEAN': 1e12, 'SW_OD': 1}, 'triplestack_3ch': 'ch3_modern'}
+CHAIN_OVER = {'boutique_od': {'SW_CLEAN': 1e12, 'SW_OD': 1}, 'triplestack_3ch': 'ch3_modern', 'german_fireball': 'sel:channel:1', 'lead_c_plus': 'sel:channel:1'}
 
 
 # where the drawing's last network ends when the preamp netlist's own copy of it ends at another node than the output node of the stage file
 CHAIN_OUT = {'dc30': 'md'}
+
+# parts the drawing leaves out because they would be taken for the way to the next stage (the Lead C+'s 3.3M and 10p that bypass the lead channel's stages)
+CHAIN_LEFT_OUT = {'lead_c_plus': {'R10', 'C10'}}
 
 # amps whose stage netlists join two stages with a buffer drawn as a current source (the SVT's cathode-follower-like input of its tone stage)
 CHAIN_G = {'svt_bass300'}
@@ -290,13 +294,13 @@ CHAIN_G = {'svt_bass300'}
 CHAIN_RENAME = {('german_trio', 'stage_out.net'): {'lb': 'lb_o'}, ('german_trio_ii', 'stage_out.net'): {'lb': 'lb_o'}}
 
 # plate nodes drawn as tied to the rail because the stage's output is its cathode (the German Trio's V4A: a 100k plate load, the send taken from the cathode)
-CHAIN_SUPPLY = {'german_trio': {'p4a'}, 'german_trio_ii': {'p4a'}}
+CHAIN_SUPPLY = {'german_trio': {'p4a'}, 'german_trio_ii': {'p4a'}, 'german_fireball': {'p5'}}
 
 # amps whose stage netlists repeat, under the same names, the parts of the stage that follows (as the load of a cut): the later file's parts are the real ones
 CHAIN_LATER = {'german_trio', 'german_trio_ii'}
 
 # the parts a channel's drawing does not have because they are not in its signal path: (amp, channel index) -> names (the voicing row leaves them out)
-CHAIN_NOT_IN = {('dc30', 1): {'C42'}, ('svt_bass300', 0): {'C01B'}, ('svt_bass300', 1): {'R24', 'C01A', 'C47PA'}, ('svt_bass300', 2): {'C01B'}}
+CHAIN_NOT_IN = {('dc30', 1): {'C42'}, ('svt_bass300', 0): {'C01B'}, ('svt_bass300', 1): {'R24', 'C01A', 'C47PA'}, ('svt_bass300', 2): {'C01B'}, ('triplestack_3ch', 0): {'C82', 'C02A_2'}, ('triplestack_3ch', 2): {'C02A_2'}}
 
 
 class Chain:
@@ -305,7 +309,10 @@ class Chain:
         self.net = Net(amp_id, d, files)
         pre = d['preamp']
         over = over or CHAIN_OVER.get(amp_id)
-        if isinstance(over, str):  # the name of one of the amp's jacks
+        if isinstance(over, str) and over.startswith('sel:'):  # "sel:<selector>:<position>": a selector's position
+            _, sname, spos = over.split(':')
+            over = next((sd['positions'][int(spos)].get('resistors') for sd in pre.get('selectors', []) if sd['name'] == sname), None)
+        elif isinstance(over, str):  # the name of one of the amp's jacks
             over = next((j.get('resistors') for j in pre.get('jacks', []) if j['name'] == over), None)
         for e in self.net.elems:  # the switches as a channel's jack sets them
             if over and e['name'] in over:

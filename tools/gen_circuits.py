@@ -211,7 +211,7 @@ def channels_of(amp_id, d):
         res = list(groups.values())
     else:
         return []
-    if len(res) < 2 or len({tuple(c['files']) for c in res}) < 2:  # all the same circuit: one drawing
+    if len(res) < 2 or (len({tuple(c['files']) for c in res}) < 2 and len({c['prefix'] for c in res}) < 2):  # all the same circuit (and the same chN_ prefix): one drawing
         return []
     return res
 
