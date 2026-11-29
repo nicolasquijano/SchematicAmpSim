@@ -5,11 +5,23 @@ version numbers follow [Semantic Versioning](https://semver.org/) (see [docs/REL
 
 ## [Unreleased]
 
+## [0.9.0-beta] - 2026-11-29
+
 ### Added
 - **German Fireball** (a two-channel 100 W head, four 6L6GC), transcribed from the E635 schematic: V5A shared, CLEAN GAIN / LEAD GAIN, the Clean / Lead relays, V6A (lead only), V6B, one TREBLE / BASS / MIDDLE stack, LEAD VOLUME, V7A (cathode follower), V7B, MASTER and a long-tailed phase inverter whose negative feedback goes through PRESENCE in series. The preamp is very hot (as the schematic is): the gain knobs and MASTER use a steep taper so their travel is usable, and the presets sit at low gain settings. The effects loop (bypassed), mid boost, bottom, bright, the noise gate and Master B are not modelled.
 
 ### Removed
 - **American Lead V** (`mark_v`) is no longer one of the amps.
+
+### Changed
+- **German Fireball: the preamp is solved in three stages** (V5A / V5B, V6A / V6B with the tone stack, V7A / V7B with the master; 4 non-linear ports each instead of 12). Normal goes from about 50 % to 28-35 % of a core, Lite and Eco to 12-15 %, and the level stays within 0.1 dB of the one-netlist preamp (`preamp_full.net` keeps it as the reference for `sas_split_check`).
+- **Circuit page: every part a preamp voicing changes is in the drawing** (a changed value is shown in a framed bold pill), so a voicing always has something to show. The British 800 (2203), British 900, Hiwatt, Orange, Plexi, JTM45, Bassman, Twin, Deluxe, AC30 and Tweed preamps are drawn by hand, part by part, and so are the power amps of the Marshall-style family, the Orange, the SVT, the Tweed and Bassbreaker, the AC30, the DC30 and the Lead C+.
+- **Circuit page: the generated drawings follow each channel.** They use the switches of the channel they show and no longer skip stages: the Mod BE (BE / HBE), Boutique OD, DC30 (channel 2), German Trio and Trio II, SVT, Triple Stack (now one drawing per channel), German Fireball, Lead C+ and the Super Lead's Lead channel show every stage of their path.
+- **German Trio, CATHODE BYPASS voicing:** Tight also changes the cathode bypass of V1A, V2A and V3A (the Crunch / Lead path), not only V1B of the Clean channel.
+
+### Fixed
+- **Circuit page: switches that close through 1k showed open.** The relays of the American Lead C+'s Lead channel and the optocouplers of the American Lead 100 (Super Lead) close through 1 kohm, and the page took anything from 1k up as open; a contact is now closed up to 50 kohm.
+- **Circuit page: wires that never lit up.** A meter reads the node of the stage that is on (the channels of an amp repeat node names in their own stage), and the meters of the German Quad (M1, Tb, Tc, VL), German Trio and Trio II, Triple Stack, Mod BE, AFD100 and German Ultra no longer sit on supply nodes or on nodes of another channel.
 
 ## [0.8.0-beta] - 2026-11-22
 
@@ -297,6 +309,7 @@ The first public release: a Windows VST3 with seven circuit-level amplifiers.
 - While the compressor or the overdrive is on, the pickup and cable of the Guitar Input panel have no effect.
 - The saved-project format may still change between 0.x versions.
 
+[0.9.0-beta]: https://github.com/nicolasquijano/SchematicAmpSim/releases/tag/v0.9.0-beta
 [0.8.0-beta]: https://github.com/nicolasquijano/SchematicAmpSim/releases/tag/v0.8.0-beta
 [0.7.0-beta]: https://github.com/nicolasquijano/SchematicAmpSim/releases/tag/v0.7.0-beta
 [0.6.0-beta]: https://github.com/nicolasquijano/SchematicAmpSim/releases/tag/v0.6.0-beta

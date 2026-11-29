@@ -55,5 +55,5 @@ solver MNA/DK con Newton), no con modelos de caja negra; hay también efectos, g
 - Preajustes de potencia: `power_voicings` en `amp.json` (nombre, etiqueta, posiciones con factores sobre elementos del netlist de potencia; la posición 0 = como está dibujado). Se guardan como ediciones `P:<elemento>` en `Condition.parts` y solo suenan en Normal/High/Efficient. Medir con `sas_cli render --voicing nombre=pos`.
 
 ## Estado
-Última release: 0.8.0-beta (tag `v0.8.0-beta`, 32 amps + NAM Loader, afinador con arco e historial, más presets de EQ). Pendiente: instalador y release de GitHub de 0.8.0-beta,
+Última release: 0.9.0-beta (tag `v0.9.0-beta`, German Fireball, preamp del Fireball en 3 etapas, circuitos completos con las partes de los voicings, sondas por canal). Antes: 0.8.0-beta (32 amps + NAM Loader). Pendiente: revisar y publicar el borrador de GitHub de 0.9.0-beta,
 vigilar el test flaky de resistencias en CI, escuchar los amps nuevos.
