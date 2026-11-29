@@ -17,10 +17,10 @@ ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'amps')
 ROW_H = 78
 
 
-def preamp_parts(amp_id, d):
-    """The parts the preamp voicings change: name -> (kind, value text), read from the preamp's netlists."""
+def preamp_parts(amp_id, d, files=None):
+    """The parts the preamp voicings change: name -> (kind, value text), read from the preamp's netlists (the given ones: those of one channel's drawing)."""
     names = {n for v in d.get('preamp_voicings', []) for pos in v['positions'] for n in pos.get('factors', {})}
-    files = [d['preamp']['netlist']] + [st['netlist'] for st in d['preamp'].get('stages', [])]
+    files = files or [d['preamp']['netlist']] + [st['netlist'] for st in d['preamp'].get('stages', [])]
     out = {}
     for f in files:
         with open(os.path.join(ROOT, amp_id, f), encoding='utf-8') as fh:
@@ -84,11 +84,22 @@ def process(amp_id):
     if not d.get('preamp_voicings') or d.get('nam'):
         return None
     parts = preamp_parts(amp_id, d)
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import gen_circuits
+    chans = gen_circuits.channels_of(amp_id, d)  # a channel's drawing only has the parts of its own netlists
     face = os.path.join(ROOT, amp_id, 'face')
     shown = []
     for fn in sorted(os.listdir(face)) if os.path.isdir(face) else []:
-        if re.match(r'circuit(_\d+)?\.svg$', fn):
-            shown += add_row(os.path.join(face, fn), parts)
+        m = re.match(r'circuit(?:_(\d+))?\.svg$', fn)
+        if m:
+            i = int(m.group(1) or 0)
+            mine = preamp_parts(amp_id, d, chans[i]['files']) if chans and i < len(chans) else parts
+            import gen_chain
+            sk = gen_chain.CHAIN_SKIP.get(amp_id)
+            if sk and chans and i < len(chans) and sk[0] in chans[i]['files']:
+                mine = {n: v for n, v in mine.items() if n not in sk[2]}
+            mine = {n: v for n, v in mine.items() if n not in gen_chain.CHAIN_NOT_IN.get((amp_id, i), ())}
+            shown += add_row(os.path.join(face, fn), mine)
     return sorted(set(shown))
 
 

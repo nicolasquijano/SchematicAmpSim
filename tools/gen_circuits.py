@@ -593,12 +593,24 @@ CHAIN_AMPS = {'american_5153', 'superlead_100', 'lead_c_plus', 'triplestack_3ch'
               'modbe_100', 'jcm800_2203kk', 'afd100', 'svt_bass300', 'boutique_od', 'jazz_clean_120', 'gk_800rb', 'jubilee_2555', 'dc30', 'german_quad', 'german_fireball'}  # drawn from the netlist as a chain with its networks (gen_chain.py)
 
 
-def draw_any(amp_id, d, files, tubes, pots):
+def channel_switches(d, ch):
+    """The switches of a channel's last jack or selector position (the one with the longest path), for its drawing."""
+    if ch.get('jacks'):
+        jk = d['preamp'].get('jacks', [])
+        return jk[ch['jacks'][-1]].get('resistors') if ch['jacks'][-1] < len(jk) else None
+    if ch.get('selector'):
+        for sd in d['preamp'].get('selectors', []):
+            if sd['name'] == ch['selector'] and ch['positions'][-1] < len(sd['positions']):
+                return sd['positions'][ch['positions'][-1]].get('resistors')
+    return None
+
+
+def draw_any(amp_id, d, files, tubes, pots, over=None):
     """The chain drawing for the amps in CHAIN_AMPS (when their netlists give one), else the plain row of tubes."""
     if amp_id in CHAIN_AMPS:
         try:
             import gen_chain
-            return gen_chain.Chain(amp_id, d, files, pots).s
+            return gen_chain.Chain(amp_id, d, files, pots, over).s
         except Exception as e:  # the netlists do not read as a chain: the plain drawing
             print('  %s: plain drawing (%s: %s)' % (amp_id, type(e).__name__, e))
     return draw_preamp(amp_id, d, tubes, pots)
@@ -618,7 +630,8 @@ def write_drawings(amp_id, d, probe_tubes, power):
         for ch in chans:
             tubes, _ = preamp_tubes(amp_id, d, ch['files'])
             tubes = [t for t in tubes if t[0] in names] or probe_tubes
-            drawings.append(draw_any(amp_id, d, ch['files'], tubes, pots_for_channel(d, ch)))
+            over = channel_switches(d, ch)
+            drawings.append(draw_any(amp_id, d, ch['files'], tubes, pots_for_channel(d, ch), over))
     for i in range(1, 8):  # drawings of an earlier run with more channels
         stale = os.path.join(face, 'circuit_%d.svg' % i)
         if i >= len(drawings) and os.path.exists(stale):

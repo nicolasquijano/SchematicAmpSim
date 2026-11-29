@@ -68,16 +68,28 @@ class Net:
     def __init__(self, amp_id, d, files):
         pre = d['preamp']
         self.pre = pre
+        self.amp_id = amp_id
         self.elems, self.tubes, self.rail = [], [], None
+        self.vnodes = set()  # the nodes another voltage source holds (a stage's own supply)
         names = set()
         for fn in files:
             for ln in netlist_lines(amp_id, fn):
                 t = ln.split()
+                ren = CHAIN_RENAME.get((amp_id, fn))
+                if ren and t[0] in ('R', 'C', 'D', 'T'):
+                    t = t[:2] + [ren.get(x, x) for x in t[2:5]] + t[5:]
                 if t[0] == 'V' and len(t) > 2 and t[1] == pre.get('rail_source', 'VRAIL') and self.rail is None:
                     self.rail = t[2]
-                if t[0] in ('R', 'C') and len(t) >= 5 and t[1] not in names:
+                if t[0] == 'V' and len(t) > 3 and t[1] != pre.get('rail_source', 'VRAIL') and t[2] not in GND:
+                    self.vnodes.add(t[2])
+                if t[0] in ('R', 'C') and len(t) >= 5 and (t[1] not in names or (fn != files[0] and amp_id in CHAIN_LATER)):
+                    # a later stage's own part replaces an earlier file's copy of it (the earlier stage repeats the load it sees at its end)
+                    self.elems = [x for x in self.elems if x['name'] != t[1]]
                     names.add(t[1])
                     self.elems.append({'type': t[0], 'name': t[1], 'a': t[2], 'b': t[3], 'val': t[4]})
+                if t[0] == 'G' and len(t) >= 6 and t[1] not in names and amp_id in CHAIN_G:  # a buffer (a current source driven by a voltage): the signal goes through it
+                    names.add(t[1])
+                    self.elems.append({'type': 'R', 'name': t[1], 'a': t[3], 'b': t[2], 'val': '1'})
                 if t[0] == 'D' and len(t) >= 4 and t[1] not in names:  # a diode: anode, cathode, model
                     names.add(t[1])
                     self.elems.append({'type': 'D', 'name': t[1], 'a': t[2], 'b': t[3], 'val': t[4] if len(t) > 4 else ''})
@@ -132,7 +144,7 @@ class Net:
                 self.partner[p['bottom']] = p['top']
 
     def _supply(self):
-        sup = {self.rail} if self.rail else set()
+        sup = ({self.rail} if self.rail else set()) | self.vnodes | CHAIN_SUPPLY.get(self.amp_id, set())
         grew = True
         while grew:
             grew = False
@@ -259,16 +271,54 @@ def triangle(s, cx, cy, t):
     s.path('opsign_%s' % key, 'M%g,%g H%g M%g,%g V%g M%g,%g H%g' % (cx - R + 5, plus, cx - R + 13, cx - R + 9, plus - 4, plus + 4, cx - R + 5, minus, cx - R + 13), '#cfe6ee', 1.6)
 
 
+# tubes a channel's drawing leaves out when its netlists include the given stage: the chain follows the shortest way to the next grid, so a side stage that the
+# channel only loads (the clean stage next to the BE stages of the Mod BE) would take the place of the real next stage
+CHAIN_SKIP = {'modbe_100': ('stage2.net', {'V1B'}, {'R12'})}  # (the stage that makes the channel skip them, the tubes, the parts of those tubes the voicings change)
+
+
+# the switches an amp's drawing shows set to its longest path (the netlist's defaults are those of its first sound), for an amp without channels
+CHAIN_OVER = {'boutique_od': {'SW_CLEAN': 1e12, 'SW_OD': 1}, 'triplestack_3ch': 'ch3_modern'}
+
+
+# where the drawing's last network ends when the preamp netlist's own copy of it ends at another node than the output node of the stage file
+CHAIN_OUT = {'dc30': 'md'}
+
+# amps whose stage netlists join two stages with a buffer drawn as a current source (the SVT's cathode-follower-like input of its tone stage)
+CHAIN_G = {'svt_bass300'}
+
+# nodes two stage files use for different things (the Trio's effects loop leg and its EQ node are both lb): the later file's gets another name
+CHAIN_RENAME = {('german_trio', 'stage_out.net'): {'lb': 'lb_o'}, ('german_trio_ii', 'stage_out.net'): {'lb': 'lb_o'}}
+
+# plate nodes drawn as tied to the rail because the stage's output is its cathode (the German Trio's V4A: a 100k plate load, the send taken from the cathode)
+CHAIN_SUPPLY = {'german_trio': {'p4a'}, 'german_trio_ii': {'p4a'}}
+
+# amps whose stage netlists repeat, under the same names, the parts of the stage that follows (as the load of a cut): the later file's parts are the real ones
+CHAIN_LATER = {'german_trio', 'german_trio_ii'}
+
+# the parts a channel's drawing does not have because they are not in its signal path: (amp, channel index) -> names (the voicing row leaves them out)
+CHAIN_NOT_IN = {('dc30', 1): {'C42'}, ('svt_bass300', 0): {'C01B'}, ('svt_bass300', 1): {'R24', 'C01A', 'C47PA'}, ('svt_bass300', 2): {'C01B'}}
+
+
 class Chain:
-    def __init__(self, amp_id, d, files, pots):
+    def __init__(self, amp_id, d, files, pots, over=None):
         self.amp_id, self.d = amp_id, d
         self.net = Net(amp_id, d, files)
+        pre = d['preamp']
+        over = over or CHAIN_OVER.get(amp_id)
+        if isinstance(over, str):  # the name of one of the amp's jacks
+            over = next((j.get('resistors') for j in pre.get('jacks', []) if j['name'] == over), None)
+        for e in self.net.elems:  # the switches as a channel's jack sets them
+            if over and e['name'] in over:
+                e['val'] = '1' if over[e['name']] < 1e6 else '1e12'
+        skip = CHAIN_SKIP.get(amp_id)
+        if skip and skip[0] in files:
+            self.net.tubes = [x for x in self.net.tubes if x['name'] not in skip[1]]
         pre = d['preamp']
         self.start = 'in' if any('in' in (e['a'], e['b']) for e in self.net.elems) else 'gin'
         self.chain, last = chain_of(self.net, self.start)
         if len(self.chain) < 2:
             raise ValueError('no chain')
-        self.tail = self.net.bfs(last, pre['output_node'], self.net.blocked_for(None) - {last}) or []
+        self.tail = self.net.bfs(last, CHAIN_OUT.get(amp_id, pre['output_node']), self.net.blocked_for(None) - {last}) or []
         self.pots_left = list(pots)
         self.draw()
 
@@ -338,6 +388,7 @@ class Chain:
         wires, statics, grounds, parts = {}, [], [], []
         rails = {}
         pot_count = {}
+        pot_wipers = {}  # a pot's wiper node -> where the knob is drawn
 
         def wire(key, dpath):
             wires.setdefault(key, []).append(dpath)
@@ -358,6 +409,7 @@ class Chain:
                 anode_top = e['a'] == at
                 at = e['b'] if e['a'] == at else e['a']
                 if info and info[1] == 'B':  # a pot's bottom section hangs with its top: the knob is drawn once
+                    pot_wipers.setdefault(at, (x0 - 15, y - 5))
                     continue
                 if e['type'] == 'D':
                     statics.append('M%g,%g V%g M%g,%g V%g' % (x0, y, y + 10, x0, y + 32, y + 42))
@@ -371,15 +423,19 @@ class Chain:
                     param, pid, _ = pot_param(name)
                     statics.append('M%g,%g V%g M%g,%g V%g' % (x0, y, y + 8, x0, y + 36, y + 46))
                     parts.append(('pot', x0, y + 22, pid, param))
+                    if info[1] == 'T':
+                        pot_wipers.setdefault(at, (x0, y + 22))
                     y += 46
                 elif e['type'] == 'R':
                     parts.append(('res_v', x0, y + 6, name, e['val']))
                     statics.append('M%g,%g V%g M%g,%g V%g' % (x0, y, y + 6, x0, y + 42, y + 52))
                     y += 52
+                    pot_wipers.setdefault(at, (x0 - 15, y - 5))
                 else:
                     parts.append(('cap_h', x0, y + 18, name, e['val']))
                     statics.append('M%g,%g V%g M%g,%g V%g' % (x0, y, y + 12, x0, y + 24, y + 36))
                     y += 36
+                    pot_wipers.setdefault(at, (x0 - 15, y - 5))
             if end_gnd:
                 grounds.append((x0, y))
             else:
@@ -525,6 +581,24 @@ class Chain:
                 parts.append(('res_v', cx - 15, yk + 10, 'rk%d' % i, v.get('cath'), v.get('cath_n')))
                 parts.append(('cap_h', cx + 15, yk + 24, 'ck%d' % i, bypass, v.get('bypass_n')))
                 grounds.append((cx, yk + 58))
+        # a part a preset changes that hangs from a pot's wiper (the cap from the mid or bass wiper to the stack's node): a stub out of the wiper that ends in an open
+        # dot, like the other branches that go to a node of another branch
+        changed_all = {n for v in self.d.get('preamp_voicings', []) for pos in v['positions'] for n in pos.get('factors', {})}
+        shown = {p[3] for p in parts if p[0] in ('res_v', 'res_h', 'res_f', 'cap_v', 'cap_h', 'cap_f')}
+        for e in net.elems:
+            if e['name'] in changed_all and e['name'] not in shown and e['name'] not in drawn_loops and e['type'] in ('R', 'C') and not net.is_short(e):
+                w = e['a'] if e['a'] in pot_wipers else e['b'] if e['b'] in pot_wipers else None
+                if w is None:
+                    continue
+                px, py0 = pot_wipers.pop(w)
+                sx = px + 15
+                if e['type'] == 'C':
+                    statics.append('M%g,%g H%g M%g,%g H%g' % (sx, py0, sx + 10, sx + 22, py0, sx + 34))
+                    parts.append(('cap_v', sx + 16, py0, e['name'], e['val']))
+                else:
+                    statics.append('M%g,%g H%g M%g,%g H%g' % (sx, py0, sx + 6, sx + 42, py0, sx + 50))
+                    parts.append(('res_h', sx + 6, py0, e['name'], e['val']))
+                parts.append(('dot', sx + 34 if e['type'] == 'C' else sx + 50, py0))
         # the knobs the netlist did not place: a row of their own under the drawing
         left = [u for u in self.pots_left if u['param'] not in pot_count]
         py = (rows - 1) * ROW_H + 540

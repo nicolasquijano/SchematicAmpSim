@@ -668,6 +668,111 @@ def jcm800_2203_preamp(amp_id='jcm800_2203'):
 
 
 
+def jcm900_preamp(amp_id='jcm900_2100'):
+    """The JCM900 preamp drawn part by part: V1A, V1B behind the first gain pot (its shunt and its cathode branch with C15), V2A behind the second gain pot with the clipping
+    diodes at its grid, the V2B cathode follower and the passive bass / middle / treble stack with the master. (Left out: the pickup and cable network, the 22p across V1A,
+    the input zeners, the effects loop and the buffer's internals, the supply filter.)"""
+    vals = netlist_values(amp_id)
+    s = Svg(1320, 790)
+    p = s.path
+
+    def lab(name, kind, x, y):
+        if name in vals:
+            s.val(kind, x, y, vals[name], '%s:%s' % (_TYPES[(amp_id, name)], name))
+
+    def res_v(name, cx, y0):
+        resistor_v(s, cx, y0, 'res_' + name)
+        lab(name, 'L', cx + 12, y0 + 22)
+
+    def res_h(name, x0, cy):
+        resistor_h(s, x0, cy, 'res_' + name)
+        lab(name, 'C', x0 + 18, cy - 14)
+
+    def cap_v(name, cx, cy):  # a capacitor in a horizontal wire
+        cap(s, cx, cy, 'cap_' + name)
+        lab(name, 'C', cx, cy - 26)
+
+    def cap_d(name, cx, cy, side='L'):  # a capacitor in a vertical wire
+        cap_h(s, cx, cy, 'cap_' + name)
+        lab(name, side, cx + 16 if side == 'L' else cx - 16, cy + 4)
+
+    def diode_v(name, cx, y0, down):  # a diode in a vertical wire, 26 high, the triangle points down (anode at the top) or up
+        if down:
+            s.path(name, 'M%g,%g H%g L%g,%g Z M%g,%g H%g' % (cx - 7, y0 + 4, cx + 7, cx, y0 + 20, cx - 7, y0 + 20, cx + 7), '#cdbd92', 2, '#2a251d')
+        else:
+            s.path(name, 'M%g,%g H%g L%g,%g Z M%g,%g H%g' % (cx - 7, y0 + 20, cx + 7, cx, y0 + 4, cx - 7, y0 + 4, cx + 7), '#cdbd92', 2, '#2a251d')
+
+    p('rail', 'M120,40 H1260', '#7a6a4c', 2, extra=' stroke-dasharray="6 5"')
+    p('wire_static_rail', 'M250,40 V80 M610,40 V80 M1060,40 V80 M1230,40 V214', '#7a6a4c', 3)
+    p('wire_INPUT', 'M43,250 H64 M100,250 H144 M156,250 H218 M185,250 V270')
+    p('wire_INPUT-2', 'M250,116 V214 M250,150 H314 M326,150 H362 M398,150 H570 V250 H578 M430,150 V199 M430,211 V260 M500,150 V197 M500,233 V250 H530 V370 H580 V338')
+    p('wire_V1', 'M610,116 V214 M610,150 H674 M686,150 H720 M705,150 V112 H732 M744,112 H771 V150 M756,150 H800 M800,150 H860 V197 M800,150 V100 H859 M871,100 H930 V215 '
+      'M878,215 H930 V250 M930,250 H1028 M930,250 V335 M580,300 H690 V315 H794 M806,315 H930')
+    p('wire_V2', 'M1060,116 V214 M1060,150 H1130 V250 H1198')
+    p('wire_TONE', 'M1230,292 V430 H70 M70,430 V457 M70,469 V522 M130,430 V450 M130,486 V500 H580 M300,500 V546 M300,558 V620 M70,558 V620 H382 M418,620 H540 V632 '
+      'M580,500 V539 M580,551 V650 M558,650 H580 M52,540 H30 V700 H100 M136,700 H200 M200,700 H682')
+    p('wire_MASTER', 'M718,700 H780')
+    p('wire_static', 'M62,306 V318 M185,306 V318 M250,292 V304 M234,304 H266 M234,304 V316 M266,304 V319 M266,331 V352 M234,352 H266 M250,352 V356 M234,340 V352 '
+      'M482,215 H466 V236 M610,292 V300 M610,300 V304 M610,340 V352 M650,300 V304 M650,340 V346 M650,372 V382 M580,300 V326 '
+      'M860,233 V250 M860,286 V296 M890,335 H970 M890,335 V340 M890,366 V376 M970,335 V340 M970,366 V376 M890,376 H970 M930,376 V384 '
+      'M930,296 H984 M996,296 H1060 M1060,292 V304 M1060,340 V352 M1230,310 H1270 V330 M1270,366 V378 M540,668 V676 M200,700 V712 M200,748 V756', '#5a4d3a', 3)
+    for gx, gy in ((185, 318), (250, 356), (430, 260), (466, 236), (610, 352), (650, 382), (860, 296), (930, 384), (1060, 352), (1270, 378), (540, 676), (200, 756)):
+        ground(s, gx, gy)
+    s.ellipse('jack_in', 30, 250, 13, 13, s.rad(30, 250, 13, [(0, '#d9d0b8'), (1, '#5f5846')]), '#9a8760', 1.5)
+    s.ellipse('jack_hole', 30, 250, 5, 5, '#14110d', '#3b3329', 1)
+    # V1A: input network, plate load, cathode, the coupling into V1B's gain pot
+    res_h('R1', 64, 250)
+    cap_v('C2', 150, 250)
+    res_v('R2', 185, 270)
+    res_v('R4', 250, 80)
+    res_v('R3', 234, 304)
+    cap_d('C3', 266, 325, 'L')
+    cap_v('C4', 320, 150)
+    res_h('R13', 362, 150)
+    cap_d('C14', 430, 205, 'R')
+    cap_d('C15', 580, 332, 'R')
+    # V1B: plate load, cathode R5, R6 with D1, the 10p to V2A's grid, the coupling network into the second gain pot
+    res_v('R7', 610, 80)
+    res_v('R5', 610, 304)
+    res_v('R6', 650, 304)
+    diode_v('diode_D1', 650, 346, False)
+    cap_v('C16', 800, 315)
+    cap_v('C5', 680, 150)
+    res_h('R15', 720, 150)
+    cap_v('C17', 738, 112)
+    cap_v('C18', 865, 100)
+    res_v('R14', 860, 250)
+    # the clipping diodes at V2A's grid and V2A with its cathode network
+    diode_v('diode_clip_p', 890, 340, True)
+    diode_v('diode_clip_n', 970, 340, False)
+    cap_v('C6', 990, 296)
+    res_v('R150', 1060, 80)
+    res_v('R8', 1060, 304)
+    res_v('R18', 1270, 330)
+    bulb(s, 250, 250, 1.0, 'V1A', 'V1A', label=tube_model(amp_id, 'V1A') or '12AX7')
+    bulb(s, 610, 250, 1.0, 'V1B', 'V1', label=tube_model(amp_id, 'V1B') or '12AX7')
+    bulb(s, 1060, 250, 1.0, 'V2', 'V2', label=tube_model(amp_id, 'V2A') or '12AX7')
+    bulb(s, 1230, 250, 1.0, 'V2B', 'V2B', label='CF')
+    # the tone stack: C21 to the treble pot, R20 into the m bus, C23 and C22 off it, the bass resistor and the middle pot, R19 / R17 as the output
+    cap_d('C21', 70, 463, 'L')
+    res_v('R20', 130, 450)
+    cap_d('C23', 300, 552, 'L')
+    cap_d('C22', 580, 545, 'L')
+    res_h('R19', 100, 700)
+    res_v('R17', 200, 712)
+    pot(s, 500, 215, 'volume', 1.0, 0.5)
+    pot(s, 860, 215, 'volume2', 1.0, 0.5)
+    pot(s, 70, 540, 'treble', 1.0, 0.6)
+    pot(s, 400, 620, 'bass', 1.0, 0.5)
+    pot(s, 540, 650, 'middle', 1.0, 0.5)
+    pot(s, 700, 700, 'master', 1.0, 0.5)
+    for param, x, y in (('volume', 560, 190), ('volume2', 900, 190), ('treble', 120, 585), ('bass', 440, 665), ('middle', 610, 690), ('master', 740, 745)):
+        anchor(s, param, x, y)
+    s.path('next_power', 'M780,692 V708 L802,700 Z', '#8c7a55', 1.5, s.lin(0, 692, 0, 708, [(0, '#d9b866'), (1, '#8a6d2c')]))
+    return s
+
+
+
 POWER_SPECS = {
     # the names each amp's poweramp.net gives the parts of the classic power amp: a long-tailed ECC83 phase inverter (the tube with the first grid, then the second),
     # its plate loads, the coupling and the bias network into two EL34 / 6L6GC pairs, the output transformer and the feedback from the secondary into f2
@@ -1221,6 +1326,7 @@ AMPS = {'bassbreaker_1830': (bassbreaker_preamp, lambda: tweed_5e3_power('bassbr
         'jtm45': (lambda: two_channel_preamp('jtm45'), lambda: classic_power('jtm45')),
         'bassman_5f6a': (lambda: two_channel_preamp('bassman_5f6a'), None),
         'jcm800_2203': (jcm800_2203_preamp, lambda: classic_power('jcm800_2203')),
+        'jcm900_2100': (jcm900_preamp, None),
         'jcm800_2203kk': (None, lambda: classic_power('jcm800_2203kk')),
         'svt_bass300': (None, svt_power),
         'superlead_100': (None, lambda: classic_power('superlead_100')),
