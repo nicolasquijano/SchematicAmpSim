@@ -278,7 +278,7 @@ CHAIN_SKIP = {'modbe_100': ('stage2.net', {'V1B'}, {'R12'}), 'superlead_100': ('
 
 
 # the switches an amp's drawing shows set to its longest path (the netlist's defaults are those of its first sound), for an amp without channels
-CHAIN_OVER = {'boutique_od': {'SW_CLEAN': 1e12, 'SW_OD': 1}, 'triplestack_3ch': 'ch3_modern', 'german_fireball': 'sel:channel:1', 'lead_c_plus': 'sel:channel:1'}
+CHAIN_OVER = {'boutique_od': {'SW_CLEAN': 1e12, 'SW_OD': 1}, 'triplestack_3ch': 'ch3_modern', 'german_fireball': 'sel:channel:1', 'lead_c_plus': 'sel:channel:1', 'gk_800rb': {'SW_C1': 1e12, 'SW_C2': 1}}
 
 
 # where the drawing's last network ends when the preamp netlist's own copy of it ends at another node than the output node of the stage file
@@ -323,9 +323,14 @@ class Chain:
         pre = d['preamp']
         self.start = 'in' if any('in' in (e['a'], e['b']) for e in self.net.elems) else 'gin'
         self.chain, last = chain_of(self.net, self.start)
-        if len(self.chain) < 2:
+        if len(self.chain) < 1:
             raise ValueError('no chain')
-        self.tail = self.net.bfs(last, CHAIN_OUT.get(amp_id, pre['output_node']), self.net.blocked_for(None) - {last}) or []
+        self.tail = []
+        for goal in (CHAIN_OUT.get(amp_id), pre['output_node']):
+            self.tail = self.net.bfs(last, goal, self.net.blocked_for(None) - {last}) if goal else None
+            if self.tail:
+                break
+        self.tail = self.tail or []
         self.pots_left = list(pots)
         self.draw()
 

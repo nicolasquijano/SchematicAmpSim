@@ -745,17 +745,20 @@ void CircuitPage::tick() {
 }
 
 // A switch is closed or open as the amp's jack and selectors set it (what they say overrides the netlist's own state).
+// A switch resistor is a closed contact up to a few tens of kilohms (the Lead C+'s relays close through 1k; 1e9 and 1e12 are open).
+static constexpr double kClosedBelowOhms = 5.0e4;
+
 void CircuitPage::updateSwitches() {
     const int jack = int(processor_.apvts.getRawParameterValue(ids::jack)->load() + 0.5f);
     for (auto& dr : drawings_)
         for (auto& [name, sw] : dr.switches) {
             bool closed = sw.defaultClosed;
             if (jack >= 0 && jack < int(jackRes_.size()))
-                if (const auto it = jackRes_[std::size_t(jack)].find(name); it != jackRes_[std::size_t(jack)].end()) closed = it->second < 1000.0;
+                if (const auto it = jackRes_[std::size_t(jack)].find(name); it != jackRes_[std::size_t(jack)].end()) closed = it->second < kClosedBelowOhms;
             for (std::size_t i = 0; i < selRes_.size() && i < 6; ++i) {
                 const int pos = int(processor_.apvts.getRawParameterValue(ids::sel[i])->load() + 0.5f);
                 if (pos < 0 || pos >= int(selRes_[i].size())) continue;
-                if (const auto it = selRes_[i][std::size_t(pos)].find(name); it != selRes_[i][std::size_t(pos)].end()) closed = it->second < 1000.0;
+                if (const auto it = selRes_[i][std::size_t(pos)].find(name); it != selRes_[i][std::size_t(pos)].end()) closed = it->second < kClosedBelowOhms;
             }
             if (sw.closed) sw.closed->setVisible(closed);
             if (sw.open) sw.open->setVisible(!closed);
