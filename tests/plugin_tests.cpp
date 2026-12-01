@@ -4694,14 +4694,19 @@ TEST_CASE("gain4 and gain5 exist, sit at the end of the layout and leave older p
     const auto& params = p.getParameters();
     REQUIRE(params.size() > 2);
     auto idOf = [&](int i) { return dynamic_cast<juce::AudioProcessorParameterWithID*>(params[i])->paramID; };
-    CHECK(idOf(params.size() - 2) == ids::gain4);
-    CHECK(idOf(params.size() - 1) == ids::gain5);
+    // gain4 and gain5, then (added after them) the second amp's copies of the gain pots 3 to 5: the last five of the layout.
+    const std::vector<juce::String> last{ids::gain4, ids::gain5, RackState::paramId(ids::cleanGain, 1), RackState::paramId(ids::gain4, 1),
+                                         RackState::paramId(ids::gain5, 1)};
+    const int first = params.size() - int(last.size());
+    for (std::size_t k = 0; k < last.size(); ++k) CHECK(idOf(first + int(k)) == last[k]);
     CHECK(juce::String(ids::gain4) == "gain4");
     CHECK(juce::String(ids::gain5) == "gain5");
-    for (int i = 0; i < params.size() - 2; ++i) CHECK((idOf(i) != ids::gain4 && idOf(i) != ids::gain5));
+    CHECK(last[2] == "clean_gain__2");
+    CHECK(last[4] == "gain5__2");
+    for (int i = 0; i < first; ++i) CHECK(std::find(last.begin(), last.end(), idOf(i)) == last.end());
     // The same knob as volume2: 0 to 10, 5 by default, one decimal shown.
     auto* volume2 = dynamic_cast<juce::AudioParameterFloat*>(p.apvts.getParameter(ids::volume2));
-    for (const char* id : {ids::gain4, ids::gain5}) {
+    for (const juce::String& id : last) {
         INFO(id);
         auto* g = dynamic_cast<juce::AudioParameterFloat*>(p.apvts.getParameter(id));
         REQUIRE(g != nullptr);
@@ -4722,17 +4727,18 @@ TEST_CASE("gain4 and gain5 exist, sit at the end of the layout and leave older p
     setParam(p, ids::master, 3.0f);
     setParam(p, ids::gain4, 8.0f);
     setParam(p, ids::gain5, 1.0f);
+    setParam(p, RackState::paramId(ids::gain5, 1).toRawUTF8(), 2.0f);
     auto xml = xmlOf(stateOf(p));
     REQUIRE(xml != nullptr);
     int removed = 0;
-    for (const char* id : {ids::gain4, ids::gain5})
+    for (const juce::String& id : last)
         for (auto* e = xml->getFirstChildElement(); e != nullptr; e = e->getNextElement())
             if (e->hasTagName("PARAM") && e->getStringAttribute("id") == id) {
                 xml->removeChildElement(e, true);
                 ++removed;
                 break;
             }
-    REQUIRE(removed == 2);
+    REQUIRE(removed == int(last.size()));
     juce::MemoryBlock old;
     juce::AudioProcessor::copyXmlToBinary(*xml, old);
     SasProcessor q;
@@ -4743,7 +4749,7 @@ TEST_CASE("gain4 and gain5 exist, sit at the end of the layout and leave older p
         auto* a = p.apvts.getParameter(id);
         auto* b = q.apvts.getParameter(id);
         REQUIRE(b != nullptr);
-        if (id == ids::gain4 || id == ids::gain5) CHECK(b->getValue() == Catch::Approx(b->getDefaultValue()));
+        if (std::find(last.begin(), last.end(), id) != last.end()) CHECK(b->getValue() == Catch::Approx(b->getDefaultValue()));
         else CHECK(b->getValue() == Catch::Approx(a->getValue()).margin(1e-6));
     }
     CHECK(q.apvts.getRawParameterValue(ids::cleanGain)->load() == Catch::Approx(9.0f));
@@ -4797,4 +4803,63 @@ TEST_CASE("a five-stage user amp plays and its gain5 knob changes the output") {
     INFO("gain5 at 10: " << up << ", at 0: " << down);
     CHECK(std::isfinite(up));
     CHECK(up > 2.0 * down);
+}
+
+namespace {
+
+// Resetting an amp puts its gain pots 3 to 5 back too (the amp's parameters list them).
+void checkResetsGainPots(SasProcessor& p, int instance) {
+    for (const char* base : {ids::cleanGain, ids::gain4, ids::gain5}) {
+        const juce::String id = RackState::paramId(base, instance);
+        REQUIRE(p.apvts.getParameter(id) != nullptr);
+        setParam(p, id.toRawUTF8(), 9.0f);
+    }
+    RackState::resetParams(p.apvts, {ModuleType::Amp, instance});
+    for (const char* base : {ids::cleanGain, ids::gain4, ids::gain5}) {
+        const juce::String id = RackState::paramId(base, instance);
+        INFO(id);
+        CHECK(p.apvts.getRawParameterValue(id)->load() == Catch::Approx(5.0f));
+    }
+}
+
+}  // namespace
+
+TEST_CASE("a five-stage user amp in lane B answers its own GAIN 3, 4 and 5 knobs, and resetting the amp resets them") {
+    JuceInit init;
+    using T = ModuleType;
+    SasProcessor p;
+    p.prepareToPlay(48000.0, 512);
+    p.setUserRecipe(3, fiveStageUserRecipe());
+    REQUIRE(waitForUserAmp(p, 3, 300) == SasProcessor::UserAmpStatus::State::Ready);
+    const int amp = p.userSlotFirst() + 3;
+    checkResetsGainPots(p, 0);
+    // Only lane B plays an amp: lane A keeps the cabinet, at the mixer's lowest level.
+    REQUIRE(addSecondAmp(p));
+    REQUIRE(p.removeModule({T::Amp, 0}));
+    setParam(p, ids::mixLevelA, -24.0f);
+    setParam(p, RackState::paramId(ids::amp, 1).toRawUTF8(), float(amp));
+    for (int i = 0; i < 3000 && p.runningAmpIndex(1) != amp; ++i) {
+        run(p, 1);
+        juce::Thread::sleep(5);
+    }
+    REQUIRE(p.runningAmpIndex(1) == amp);
+    CHECK(finiteAndAudible(run(p, 40)));
+
+    // Every GAIN knob of lane B is a parameter of the second amp, and all the way down is far quieter than all the way up.
+    const std::vector<const char*> gains{ids::volume, ids::volume2, ids::cleanGain, ids::gain4, ids::gain5};
+    for (const char* base : gains) {
+        const juce::String id = RackState::paramId(base, 1);
+        INFO(id);
+        auto* param = p.apvts.getParameter(id);
+        REQUIRE(param != nullptr);  // the panel's knob attaches to it
+        setParam(p, id.toRawUTF8(), 10.0f);
+        const double up = rms(run(p, 60));
+        setParam(p, id.toRawUTF8(), 0.0f);
+        const double down = rms(run(p, 60));
+        INFO("at 10: " << up << ", at 0: " << down);
+        CHECK(std::isfinite(up));
+        CHECK(up > 2.0 * down);
+        setParam(p, id.toRawUTF8(), 5.0f);
+    }
+    checkResetsGainPots(p, 1);
 }

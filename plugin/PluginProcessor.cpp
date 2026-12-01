@@ -139,6 +139,12 @@ Layout SasProcessor::createLayout(const std::vector<sas::AmpDef>& defs) {
     // here, after everything older, so a saved project keeps every other value.
     l.add(knob(ids::gain4, "Gain 4", 5.0f));
     l.add(knob(ids::gain5, "Gain 5", 5.0f));
+    // The second amp's copies of the gain pots 3 to 5 (a built amp in lane B plays on them; addAmpInstance never had clean_gain), after them.
+    for (int k = 1; k < RackState::maxInstances(sas::ModuleType::Amp); ++k) {
+        l.add(knob(RackState::paramId(ids::cleanGain, k), RackState::paramName("Clean Gain", k), 5.0f));
+        l.add(knob(RackState::paramId(ids::gain4, k), RackState::paramName("Gain 4", k), 5.0f));
+        l.add(knob(RackState::paramId(ids::gain5, k), RackState::paramName("Gain 5", k), 5.0f));
+    }
     return l;
 }
 
