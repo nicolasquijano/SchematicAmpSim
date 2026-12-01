@@ -1,6 +1,7 @@
 // Builds an amp from a recipe of catalogue blocks (blocks/) and plays it: the build result, the stages, what each solver costs, the
 // plates' DC and a 0.5 s run at 48 kHz of a 0.1 V 220 Hz sine (Newton failures, output level). For trying block combinations by hand.
 //   sas_amp_build_check <recipe.json>
+//   sas_amp_build_check <recipe.json> --svg <dir>   writes the amp's Circuit page drawings (buildDrawings) to <dir> and stops
 // recipe.json: {"name": "My amp", "blocks": [{"instance": "I1", "kind": "input", "variant": "high"}, {"instance": "G1", "kind": "gain",
 // "variant": "normal", "version": 1}, ...]} (version left out = the latest). A simple reader for now; the .sasamp format comes later.
 #include <algorithm>
@@ -50,8 +51,9 @@ sas::AmpRecipe readRecipe(const std::string& path) {
 }  // namespace
 
 int main(int argc, char** argv) {
-    if (argc != 2) {
-        std::fprintf(stderr, "usage: sas_amp_build_check <recipe.json>\n");
+    if (argc != 2 && !(argc == 4 && std::string(argv[2]) == "--svg")) {
+        std::fprintf(stderr, "usage: sas_amp_build_check <recipe.json> [--svg <dir>]\n"
+                             "  --svg <dir>: only write the amp's drawings, <dir>/circuit.svg and <dir>/circuit_power.svg\n");
         return 2;
     }
     sas::AmpRecipe recipe;
@@ -60,6 +62,14 @@ int main(int argc, char** argv) {
     } catch (const std::exception& e) {
         std::printf("recipe: error: %s\n", e.what());
         return 2;
+    }
+    if (argc == 4) {
+        const sas::AmpDrawings d = sas::buildDrawings(recipe, sas::embeddedBlocks());
+        for (const auto& [file, text] : {std::pair<std::string, const std::string*>{"/circuit.svg", &d.preampSvg}, {"/circuit_power.svg", &d.powerSvg}}) {
+            std::ofstream(std::string(argv[3]) + file, std::ios::binary) << *text;
+            std::printf("%s%s: %zu bytes\n", argv[3], file.c_str(), text->size());
+        }
+        return 0;
     }
     const sas::AmpBuildResult result = sas::buildAmp(recipe, sas::embeddedBlocks());
     if (!result.ok) {

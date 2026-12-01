@@ -6,8 +6,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstdint>
+#include <map>
 #include <random>
 #include <set>
+#include <sstream>
 #include <stdexcept>
 
 #include "sas/amp.h"
@@ -764,4 +766,195 @@ TEST_CASE("a built amp split in stages matches its one-netlist version", "[slow]
                 }
             }
     }
+}
+
+namespace {
+
+// The ids of an SVG text, in order.
+std::vector<std::string> svgIds(const std::string& svg) {
+    std::vector<std::string> out;
+    for (std::size_t at = svg.find(" id=\""); at != std::string::npos; at = svg.find(" id=\"", at + 5)) {
+        const std::size_t from = at + 5, to = svg.find('"', from);
+        out.push_back(svg.substr(from, to - from));
+    }
+    return out;
+}
+
+// Well-formed enough for juce::XmlDocument: every tag closed in order, every attribute quoted. Returns "" or what is wrong.
+std::string tagBalance(const std::string& svg) {
+    std::vector<std::string> open;
+    for (std::size_t at = svg.find('<'); at != std::string::npos; at = svg.find('<', at + 1)) {
+        const std::size_t end = svg.find('>', at);
+        if (end == std::string::npos) return "a tag is not closed";
+        const std::string tag = svg.substr(at + 1, end - at - 1);
+        if (tag.empty() || tag[0] == '?' || tag[0] == '!') continue;
+        if (std::count(tag.begin(), tag.end(), '"') % 2 != 0) return "odd quotes in <" + tag + ">";
+        if (tag[0] == '/') {
+            if (open.empty() || open.back() != tag.substr(1)) return "</" + tag.substr(1) + "> closes " + (open.empty() ? "nothing" : open.back());
+            open.pop_back();
+        } else if (tag.back() != '/') {
+            open.push_back(tag.substr(0, tag.find_first_of(" \t\n")));
+        }
+    }
+    return open.empty() ? "" : "<" + open.back() + "> is never closed";
+}
+
+double attr(const std::string& tag, const std::string& name) {
+    const std::size_t at = tag.find(" " + name + "=\"");
+    return at == std::string::npos ? 0.0 : std::atof(tag.c_str() + at + name.size() + 3);
+}
+
+// The drawings of a built amp hold what plugin/CircuitPage.cpp reads: the knobs, the stage wires, the tubes, and a value anchor with the
+// netlist's value for every part (but the pots' sections, which are the knobs, and the guitar and cable model behind the input jack).
+void checkDrawings(const AmpRecipe& recipe, const AmpBuildResult& result, const AmpDef& def, const AmpDrawings& d) {
+    const std::string both = d.preampSvg + d.powerSvg;
+    CHECK(both.find('$') == std::string::npos);
+    CHECK(tagBalance(d.preampSvg) == "");
+    CHECK(tagBalance(d.powerSvg) == "");
+    const auto preIds = svgIds(d.preampSvg), powerIds = svgIds(d.powerSvg);
+    std::vector<std::string> ids = preIds;
+    ids.insert(ids.end(), powerIds.begin(), powerIds.end());
+    std::map<std::string, int> count;
+    for (const auto& id : ids) ++count[id];
+    for (const auto& [id, n] : count) {
+        INFO("id " << id);
+        CHECK(n == 1);
+    }
+    auto has = [&](const std::vector<std::string>& list, const std::string& id) { return std::find(list.begin(), list.end(), id) != list.end(); };
+
+    // One pot per knob.
+    for (const auto& k : def.preamp.knobs) {
+        INFO("knob " << k.name);
+        CHECK(count["pot_" + k.name] == 1);
+    }
+    if (!def.power.presenceResistor.empty()) CHECK(has(powerIds, "pot_presence"));
+    std::size_t pots = 0;
+    for (const auto& id : ids) pots += id.rfind("pot_", 0) == 0;
+    CHECK(pots == def.preamp.knobs.size() + (def.power.presenceResistor.empty() ? 0 : 1));
+
+    // A wire for every stage the page knows, the input jack, the arrow to the power amp, the speaker.
+    CHECK(has(preIds, "wire_INPUT"));
+    for (const auto& p : def.probes) {
+        INFO("probe " << p.label);
+        CHECK(has(preIds, "wire_" + p.label));
+    }
+    for (const char* id : {"jack_in", "next_power"}) CHECK(has(preIds, id));
+    for (const char* id : {"wire_POWER", "wire_SPEAKER", "spk_cone_p"}) CHECK(has(powerIds, id));
+
+    // A tube per gain stage or follower, the phase inverter and the output pair.
+    std::size_t preTubes = 0, wantPre = 0;
+    for (const auto& id : preIds) preTubes += id.rfind("tube_", 0) == 0;
+    bool pi = false;
+    for (const auto& b : recipe.blocks) {
+        wantPre += b.kind == "gain" || b.kind == "follower";
+        pi = pi || b.kind == "pi";
+    }
+    CHECK(preTubes == wantPre);
+    std::size_t powerTubes = 0;
+    for (const auto& id : powerIds)
+        if (id.rfind("tube_", 0) == 0) {
+            ++powerTubes;
+            CHECK((id.rfind("tube_PI-", 0) == 0 || id.rfind("tube_PA-", 0) == 0 || id.rfind("tube_PB-", 0) == 0));
+        }
+    CHECK(powerTubes == (pi ? 3u : 2u));
+
+    // The values: every anchor names a part, with the part's value in the netlist.
+    std::map<std::string, std::string> values, kinds;
+    for (const auto& [file, text] : result.files) {
+        std::istringstream is(text);
+        for (std::string line; std::getline(is, line);) {
+            std::istringstream ls(line);
+            std::vector<std::string> t;
+            for (std::string w; ls >> w;) t.push_back(w);
+            if (t.size() >= 5 && (t[0] == "R" || t[0] == "C")) {
+                values[t[1]] = t[4];
+                kinds[t[1]] = t[0];
+            }
+        }
+    }
+    std::map<std::string, std::string> anchored;
+    for (const auto& id : ids) {
+        if (id.size() < 6 || id.compare(0, 3, "val") != 0 || id[4] != '_') continue;
+        const std::size_t text = id.find('_', 5) + 1, at = id.find('@');
+        if (at == std::string::npos) continue;
+        const std::string name = id.substr(at + 3);
+        INFO("anchor " << id);
+        CHECK(anchored.count(name) == 0);
+        anchored[name] = id.substr(text, at - text);
+        REQUIRE(values.count(name) == 1);
+        CHECK(anchored[name] == values[name]);
+        CHECK(id.substr(at + 1, 1) == kinds[name]);
+    }
+    std::set<std::string> skip{"RPU1", "RPU2", "RPL", "SWK1", "SWK2", "SWK4", "CCAB1", "CCAB2", "CCAB4"};
+    for (const auto& k : def.preamp.knobs)
+        for (const auto* s : {&k.pot.top, &k.pot.bottom, &k.pot.resistor}) skip.insert(*s);
+    skip.insert(def.power.presenceResistor);
+    skip.insert(def.power.presenceComplement);
+    for (const auto& name : result.partNames) {
+        if (skip.count(name)) continue;
+        INFO("part " << name);
+        CHECK(anchored.count(name) == 1);
+    }
+
+    // The declared size holds every part of every row.
+    for (const auto* svg : {&d.preampSvg, &d.powerSvg}) {
+        const std::size_t open = svg->find("<svg"), close = svg->find('>', open);
+        REQUIRE(open != std::string::npos);
+        const std::string root = svg->substr(open, close - open);
+        const double w = attr(root, "width"), h = attr(root, "height");
+        CHECK(root.find("viewBox=\"0 0 " + std::to_string(int(w)) + " " + std::to_string(int(h)) + "\"") != std::string::npos);
+        double right = 0.0, bottom = 0.0;
+        for (std::size_t at = svg->find("<ellipse"); at != std::string::npos; at = svg->find("<ellipse", at + 1)) {
+            const std::string tag = svg->substr(at, svg->find('>', at) - at);
+            right = std::max(right, attr(tag, "cx") + attr(tag, "rx"));
+            bottom = std::max(bottom, attr(tag, "cy") + attr(tag, "ry"));
+        }
+        for (std::size_t at = svg->find("<rect"); at != std::string::npos; at = svg->find("<rect", at + 1)) {
+            const std::string tag = svg->substr(at, svg->find('>', at) - at);
+            right = std::max(right, attr(tag, "x") + attr(tag, "width"));
+            bottom = std::max(bottom, attr(tag, "y") + attr(tag, "height"));
+        }
+        CHECK(right <= w);
+        CHECK(bottom <= h);
+        CHECK(bottom > 0.0);
+    }
+}
+
+}  // namespace
+
+TEST_CASE("a built amp's drawing has what the Circuit page reads") {
+    const BlockCatalogue& cat = embeddedBlocks();
+    const AmpRecipe recipe = recipeOf(cat, "Drawn amp", {{"input", "high"}, {"gain", "normal"}, {"gain", "cold"}, {"follower", "cf"}, {"gain", "hot"},
+                                                         {"stack", "marshall"}, {"master", "volume"}, {"pi", "longtail"}, {"power", "el34x4"}});
+    const AmpBuildResult result = buildAmp(recipe, cat);
+    INFO(result.error);
+    REQUIRE(result.ok);
+    const AmpDef def = loadBuiltAmp(result);
+    REQUIRE(def.preamp.knobs.size() == 7);  // three gains on volume, volume2 and clean_gain, the stack, the master
+    const AmpDrawings d = buildDrawings(recipe, cat);
+    checkDrawings(recipe, result, def, d);
+    CHECK(d.preampSvg.find("@R:B2_RA\"") != std::string::npos);  // the anchors bind to the prefixed netlist names
+    // Three gain blocks do not fit in one row of 1320: the drawing wraps.
+    const std::size_t h = d.preampSvg.find("height=\"");
+    CHECK(std::atof(d.preampSvg.c_str() + h + 8) > 800.0);
+}
+
+TEST_CASE("every catalogue variant alone draws all its parts") {
+    const BlockCatalogue& cat = embeddedBlocks();
+    const std::vector<std::pair<std::string, std::string>> defaults{{"input", "high"}, {"gain", "normal"}, {"follower", ""}, {"stack", "marshall"},
+                                                                    {"master", "volume"}, {"pi", "longtail"}, {"power", "el34x4"}};
+    for (const auto& [kind, unused] : defaults)
+        for (const auto* variant : cat.variants(kind)) {
+            std::vector<std::pair<std::string, std::string>> blocks;
+            for (const auto& [k, id] : defaults) {
+                const std::string use = k == kind ? variant->id : id;
+                if (!use.empty()) blocks.push_back({k, use});
+            }
+            const AmpRecipe recipe = recipeOf(cat, "Catalogue " + kind + "/" + variant->id, blocks);
+            INFO(recipe.name);
+            const AmpBuildResult result = buildAmp(recipe, cat);
+            INFO(result.error);
+            REQUIRE(result.ok);
+            checkDrawings(recipe, result, loadBuiltAmp(result), buildDrawings(recipe, cat));
+        }
 }

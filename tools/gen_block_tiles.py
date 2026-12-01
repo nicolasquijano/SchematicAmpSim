@@ -309,8 +309,8 @@ def draw_follower(t):
     CO with its leak RL."""
     t.signal.append('M0,250 H34 M46,250 H98 M130,292 V304 M130,298 H164 M176,298 H230 V250 H{W} M210,298 V304')
     cap_s(t, 40, Y, 'CI')
-    t.path('rail_$', 'M10,40 H200', RAIL, 2, extra=' stroke-dasharray="6 5"')
-    t.static.append('M130,218 V40 M30,40 V52 M30,88 V100 H90 V112 M90,124 V136 M60,100 V160 M60,196 V250 M60,250 V264 M60,300 V310')
+    t.path('rail_$', 'M10,20 H200', RAIL, 2, extra=' stroke-dasharray="6 5"')  # at the height of the builder's rail along a row
+    t.static.append('M130,218 V20 M30,20 V52 M30,88 V100 H90 V112 M90,124 V136 M60,100 V160 M60,196 V250 M60,250 V264 M60,300 V310')
     res_v(t, 30, 52, 'RD', 'L')
     cap_v(t, 90, 118, 'CD', 'L')
     gnd(t, 90, 136)

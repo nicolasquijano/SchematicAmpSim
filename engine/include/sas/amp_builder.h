@@ -56,4 +56,17 @@ AmpBuildResult buildAmp(const AmpRecipe& recipe, const BlockCatalogue& catalogue
 // loadAmpDef(result.ampJson, reader over result.files); throws std::runtime_error on a failed build.
 AmpDef loadBuiltAmp(const AmpBuildResult& result);
 
+// The Circuit page's two drawings of a built amp (the face's circuit.svg and circuit_power.svg), from the blocks' tiles.
+struct AmpDrawings {
+    std::string preampSvg, powerSvg;
+};
+
+// Each tile's `$` placeholders become what plugin/CircuitPage.cpp reads (see the comment above buildDrawings in amp_builder.cpp): part
+// and value anchor names as the builder renames them (`@R:$RA` -> `@R:G2_RA`), the stage of each wire and glow (the probe labels of the
+// built amp: INPUT, V<n> for the n-th gain block, OUT after the last one; PHASE, POWER, SPEAKER in the power amp), the tubes, and the
+// knobs on the slots the builder gives them (pot_volume, pot_volume2, pot_clean_gain, pot_bass...). The preamp tiles go left to right
+// behind the input jack, in rows of at most 1320 joined by a return wire, the last one ending in the arrow to the power amp; the
+// phase inverter and the power block likewise, ending at the speaker. Throws std::runtime_error for a block the catalogue lacks.
+AmpDrawings buildDrawings(const AmpRecipe& recipe, const BlockCatalogue& catalogue);
+
 }  // namespace sas

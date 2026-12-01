@@ -9,11 +9,11 @@
 <linearGradient id="$grad6" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#3a332a"/><stop offset="1" stop-color="#16130f"/></linearGradient>
 </defs>
 <path id="wire_$STAGE" d="M0,250 H34 M46,250 H98 M130,292 V304 M130,298 H164 M176,298 H230 V250 H260 M210,298 V304" fill="none" stroke="#6b5c44" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
-<path id="wire_static_$" d="M130,218 V40 M30,40 V52 M30,88 V100 H90 V112 M90,124 V136 M60,100 V160 M60,196 V250 M60,250 V264 M60,300 V310" fill="none" stroke="#5a4d3a" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<path id="wire_static_$" d="M130,218 V20 M30,20 V52 M30,88 V100 H90 V112 M90,124 V136 M60,100 V160 M60,196 V250 M60,250 V264 M60,300 V310" fill="none" stroke="#5a4d3a" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
 <rect id="cap_$CIa" x="34" y="232" width="4" height="36" rx="1" fill="url(#$grad1)" stroke="#5a4630" stroke-width="0.8"/>
 <rect id="cap_$CIb" x="42" y="232" width="4" height="36" rx="1" fill="url(#$grad1)" stroke="#5a4630" stroke-width="0.8"/>
 <ellipse id="valC_1_0.022u@C:$CI" cx="40" cy="226" rx="1" ry="1" fill="none" stroke="none"/>
-<path id="rail_$" d="M10,40 H200" fill="none" stroke="#7a6a4c" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="6 5"/>
+<path id="rail_$" d="M10,20 H200" fill="none" stroke="#7a6a4c" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="6 5"/>
 <rect id="res_$RD" x="23" y="52" width="14" height="36" rx="3" fill="url(#$grad2)" stroke="#5a4630" stroke-width="1"/>
 <path id="res_$RD_bands" d="M23,60 H37 M23,66 H37 M23,72 H37" fill="none" stroke="#7a3b1f" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
 <ellipse id="valL_2_10k@R:$RD" cx="42" cy="72" rx="1" ry="1" fill="none" stroke="none"/>

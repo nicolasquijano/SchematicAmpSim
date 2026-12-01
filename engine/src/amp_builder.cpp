@@ -1,7 +1,10 @@
 #include "sas/amp_builder.h"
 
+#include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -497,6 +500,433 @@ AmpDef loadBuiltAmp(const AmpBuildResult& result) {
         if (it == result.files.end()) throw std::runtime_error("the built amp has no file '" + file + "'");
         return it->second;
     });
+}
+
+// ---- the drawings -----------------------------------------------------------------------------------------------------------------------
+//
+// A tile (blocks/<kind>/<id>/tile.svg, tools/gen_block_tiles.py) is 360 high, its signal wire enters at (0, 250) and leaves at (width, 250).
+// Its placeholders become, per block:
+//   pot_$<role> (dial_, ptr_, lbl_)  the knob's slot: pot_volume, pot_volume2, pot_clean_gain for the gain pots in order, pot_<role> else
+//   glow_$STAGE                       glow_<stage>_<instance> (the page reads the stage before the first '_'); $STAGE_B: <stage>_B
+//   $STAGE                            the stage: INPUT, V<n>, the gain stage before a follower / stack / master between gain stages, OUT
+//                                     after the last gain stage; PHASE for the phase inverter, POWER for the power block
+//   $KEY ($KEY_B)                     the tube: a gain stage's or follower's netlist name (G2_V, so the page can swap its model), PI for
+//                                     the phase inverter, PA and PB for the two sides of the power block (as the factory drawings)
+//   diode_$                           diode_<stage>_<instance>_ (the page lights a diode with its stage)
+//   $NAME                             <instance>_NAME, as the builder renames the fragment's parts: value anchors bind to the netlist
+//   a lone $                          <instance> (wire_static_$, rail_$, tap_db_$...)
+// Then every coordinate is moved to the tile's place (no <g transform>: the page's SVG parser does not move user-space gradients with a
+// group), and the wires of one stage are numbered (wire_V1, wire_V1-2, ...) so every id is unique.
+namespace {
+
+constexpr double kTileHeight = 360.0, kTileSignal = 250.0, kRowPitch = 420.0, kTop = 20.0, kMaxWidth = 1320.0;
+constexpr double kRailY = 20.0;  // the preamp's rail along each row, in tile coordinates (above every part of a tile)
+const char* const kWireColour = "#6b5c44";
+
+std::string fmt(double v) {
+    char buf[32];
+    std::snprintf(buf, sizeof buf, "%.6g", v);
+    return buf;
+}
+
+void replaceAll(std::string& s, const std::string& from, const std::string& to) {
+    for (std::size_t at = s.find(from); at != std::string::npos; at = s.find(from, at + to.size())) s.replace(at, from.size(), to);
+}
+
+// The absolute coordinates of a path moved by (dx, dy); relative commands are left as they are.
+std::string shiftPath(const std::string& d, double dx, double dy) {
+    std::string out;
+    char cmd = 0;
+    int index = 0;
+    for (std::size_t i = 0; i < d.size();) {
+        const char c = d[i];
+        if (std::isalpha(static_cast<unsigned char>(c)) && c != 'e' && c != 'E') {
+            cmd = c;
+            index = 0;
+            out += c;
+            ++i;
+            continue;
+        }
+        char* end = nullptr;
+        const double v = std::strtod(d.c_str() + i, &end);
+        const std::size_t len = std::size_t(end - (d.c_str() + i));
+        if (len == 0) {
+            out += c;
+            ++i;
+            continue;
+        }
+        double shift = 0.0;
+        switch (cmd) {
+            case 'M': case 'L': case 'T': case 'C': case 'S': case 'Q': shift = index % 2 == 0 ? dx : dy; break;
+            case 'H': shift = dx; break;
+            case 'V': shift = dy; break;
+            case 'A': shift = index % 7 == 5 ? dx : index % 7 == 6 ? dy : 0.0; break;
+            default: break;
+        }
+        out += shift == 0.0 ? d.substr(i, len) : fmt(v + shift);
+        ++index;
+        i += len;
+    }
+    return out;
+}
+
+// One attribute's number moved by `delta` (nothing if the tag has no such attribute).
+void shiftAttr(std::string& tag, const std::string& name, double delta) {
+    const std::string key = " " + name + "=\"";
+    const std::size_t at = tag.find(key);
+    if (at == std::string::npos) return;
+    const std::size_t from = at + key.size(), to = tag.find('"', from);
+    tag.replace(from, to - from, fmt(std::strtod(tag.c_str() + from, nullptr) + delta));
+}
+
+// Every tag of `text` moved by (dx, dy): paths, rects, ellipses and user-space gradients (the tiles' other gradients span their part's box).
+std::string shiftTags(const std::string& text, double dx, double dy) {
+    std::string out;
+    std::size_t done = 0;
+    for (std::size_t at = text.find('<'); at != std::string::npos; at = text.find('<', at + 1)) {
+        const std::size_t end = text.find('>', at);
+        if (end == std::string::npos) break;
+        std::string tag = text.substr(at, end - at);
+        const std::string name = tag.substr(1, tag.find_first_of(" />\t\n", 1) - 1);
+        if (name == "path") {
+            const std::size_t d = tag.find(" d=\"");
+            if (d != std::string::npos) {
+                const std::size_t to = tag.find('"', d + 4);
+                tag.replace(d + 4, to - d - 4, shiftPath(tag.substr(d + 4, to - d - 4), dx, dy));
+            }
+        } else if (name == "rect") {
+            shiftAttr(tag, "x", dx);
+            shiftAttr(tag, "y", dy);
+        } else if (name == "ellipse" || name == "circle") {
+            shiftAttr(tag, "cx", dx);
+            shiftAttr(tag, "cy", dy);
+        } else if ((name == "radialGradient" || name == "linearGradient") && tag.find("userSpaceOnUse") != std::string::npos) {
+            for (const char* a : {"cx", "fx", "x1", "x2"}) shiftAttr(tag, a, dx);
+            for (const char* a : {"cy", "fy", "y1", "y2"}) shiftAttr(tag, a, dy);
+        }
+        out += text.substr(done, at - done) + tag;
+        done = end;
+    }
+    return out + text.substr(done);
+}
+
+struct TileNames {
+    std::string instance, stage, stageB, key, keyB;
+    std::map<std::string, std::string> slots;  // knob role -> slot
+};
+
+std::string substitute(std::string t, const TileNames& n) {
+    for (const auto& [role, slot] : n.slots)
+        for (const char* what : {"pot_", "dial_", "ptr_", "lbl_"}) replaceAll(t, std::string(what) + "$" + role + "\"", what + slot + "\"");
+    replaceAll(t, "glow_$STAGE_B\"", "glow_" + n.stageB + "\"");
+    replaceAll(t, "glow_$STAGE\"", "glow_" + n.stage + "_" + n.instance + "\"");
+    replaceAll(t, "$STAGE_B", n.stageB);
+    replaceAll(t, "$STAGE", n.stage);
+    replaceAll(t, "$KEY_B", n.keyB);
+    replaceAll(t, "$KEY", n.key);
+    replaceAll(t, "diode_$", "diode_" + n.stage + "_" + n.instance + "_");
+    std::string out;
+    out.reserve(t.size() + 256);
+    for (std::size_t i = 0; i < t.size(); ++i) {
+        if (t[i] != '$') {
+            out += t[i];
+            continue;
+        }
+        const bool named = i + 1 < t.size() && (std::isalnum(static_cast<unsigned char>(t[i + 1])) || t[i + 1] == '_');
+        out += named ? n.instance + "_" : n.instance;
+    }
+    return out;
+}
+
+// The text between the tile's <defs> and </defs>, and between </defs> and </svg>.
+void splitTile(const std::string& svg, const std::string& what, std::string& defs, std::string& body) {
+    const std::size_t d0 = svg.find("<defs>"), d1 = svg.find("</defs>"), end = svg.rfind("</svg>");
+    if (d0 == std::string::npos || d1 == std::string::npos || end == std::string::npos || d1 > end)
+        throw std::runtime_error("the tile of " + what + " is not a tile.svg (no <defs> ... </defs> ... </svg>)");
+    defs = svg.substr(d0 + 6, d1 - d0 - 6);
+    body = svg.substr(d1 + 7, end - d1 - 7);
+}
+
+double tileWidth(const std::string& svg, const std::string& what) {
+    const std::size_t at = svg.find(" width=\"");
+    const double w = at == std::string::npos ? 0.0 : std::strtod(svg.c_str() + at + 8, nullptr);
+    if (!(w > 0.0)) throw std::runtime_error("the tile of " + what + " has no width");
+    return w;
+}
+
+// The start (x, y) of a tile's rail stub (`rail_$`, the dashed piece of the rail its decoupling hangs on), if it has one.
+bool railStub(const std::string& svg, double& x, double& y) {
+    const std::size_t at = svg.find("id=\"rail_$\"");
+    if (at == std::string::npos) return false;
+    const std::size_t m = svg.find(" d=\"M", at);
+    if (m == std::string::npos) return false;
+    char* end = nullptr;
+    x = std::strtod(svg.c_str() + m + 5, &end);
+    y = std::strtod(end + 1, nullptr);
+    return true;
+}
+
+struct Tile {
+    std::string defs, body;  // placeholders replaced, at the origin
+    double width = 0.0;
+    std::string stage;       // the stage of its wires (the return wire after it takes it too)
+    bool rail = false;
+    double railX = 0.0, railY = 0.0;
+    bool db = false;           // the tap marker of the second phase (tap_db_$): the phase inverter's output, the power block's input
+    double dbX = 0.0, dbY = 0.0;
+};
+
+// The centre of the tile's ellipse `id`, if it has one.
+bool marker(const std::string& svg, const std::string& id, double& x, double& y) {
+    const std::size_t at = svg.find("id=\"" + id + "\"");
+    if (at == std::string::npos) return false;
+    const std::size_t end = svg.find('>', at), cx = svg.find(" cx=\"", at), cy = svg.find(" cy=\"", at);
+    if (cx > end || cy > end) return false;
+    x = std::strtod(svg.c_str() + cx + 5, nullptr);
+    y = std::strtod(svg.c_str() + cy + 5, nullptr);
+    return true;
+}
+
+class Sheet {
+public:
+    explicit Sheet(std::string gradientPrefix) : prefix(std::move(gradientPrefix)) {}
+    std::vector<std::string> defs;
+    std::string body;
+    double width = 0.0, rows = 1.0;
+    int nGrad = 0;
+    std::vector<std::pair<double, int>> placed;  // where lay() put each tile: x, row
+
+    static double top(int row) { return kTop + row * kRowPitch; }
+    static double signal(int row) { return top(row) + kTileSignal; }
+
+    void path(const std::string& id, const std::string& d, const std::string& stroke, double w, const std::string& fill = "none", const std::string& extra = "") {
+        body += "<path" + (id.empty() ? std::string() : " id=\"" + id + "\"") + " d=\"" + d + "\" fill=\"" + fill + "\" stroke=\"" + stroke +
+                "\" stroke-width=\"" + fmt(w) + "\" stroke-linecap=\"round\" stroke-linejoin=\"round\"" + extra + "/>\n";
+    }
+    void wire(const std::string& stage, const std::string& d) { path("wire_" + stage, d, kWireColour, 3.5); }
+    std::string gradient(const std::string& kind, const std::string& geometry, const std::vector<std::pair<std::string, std::string>>& stops) {
+        const std::string id = prefix + std::to_string(++nGrad);
+        std::string s = "<" + kind + " id=\"" + id + "\" " + geometry + ">";
+        for (const auto& [o, c] : stops) s += "<stop offset=\"" + o + "\" stop-color=\"" + c + "\"/>";
+        defs.push_back(s + "</" + kind + ">");
+        return "url(#" + id + ")";
+    }
+    void resistorH(const std::string& name, double x0, double cy, const std::string& value) {
+        const std::string f = gradient("linearGradient", "x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\"", {{"0", "#e6c98c"}, {"1", "#a88a52"}});
+        body += "<rect id=\"res_" + name + "\" x=\"" + fmt(x0) + "\" y=\"" + fmt(cy - 7) + "\" width=\"36\" height=\"14\" rx=\"3\" fill=\"" + f +
+                "\" stroke=\"#5a4630\" stroke-width=\"1\"/>\n";
+        path("res_" + name + "_bands", "M" + fmt(x0 + 8) + "," + fmt(cy - 7) + " V" + fmt(cy + 7) + " M" + fmt(x0 + 14) + "," + fmt(cy - 7) + " V" +
+                                           fmt(cy + 7) + " M" + fmt(x0 + 20) + "," + fmt(cy - 7) + " V" + fmt(cy + 7), "#7a3b1f", 3);
+        anchor('C', x0 + 18, cy - 16, value, "R:" + name);
+    }
+    void capacitor(const std::string& name, double cx, double cy, const std::string& value) {  // vertical plates, in a horizontal wire
+        const std::string f = gradient("linearGradient", "x1=\"0\" y1=\"0\" x2=\"1\" y2=\"0\"", {{"0", "#f0d27a"}, {"1", "#a67c2e"}});
+        for (const auto& [suffix, x] : {std::pair<const char*, double>{"a", cx - 6}, {"b", cx + 2}})
+            body += "<rect id=\"cap_" + name + suffix + "\" x=\"" + fmt(x) + "\" y=\"" + fmt(cy - 18) + "\" width=\"4\" height=\"36\" rx=\"1\" fill=\"" + f +
+                    "\" stroke=\"#5a4630\" stroke-width=\"0.8\"/>\n";
+        anchor('C', cx, cy + 26, value, "C:" + name);
+    }
+    void anchor(char kind, double x, double y, const std::string& text, const std::string& comp) {
+        body += "<ellipse id=\"val" + std::string(1, kind) + "_" + std::to_string(++nVal) + "_" + text + "@" + comp + "\" cx=\"" + fmt(x) + "\" cy=\"" +
+                fmt(y) + "\" rx=\"1\" ry=\"1\" fill=\"none\" stroke=\"none\"/>\n";
+    }
+
+    // The tiles left to right from x0 on the first row, a new row (back to x = 60, the return wire coming down at x = 30) when the next
+    // tile would pass `maxWidth`; `endRoom` is kept free after the last tile. Returns the right end of the last tile; `row` its row. With
+    // `rails`, a dashed rail along the top of each row that has tiles with a rail stub, from the first stub to near the end of the last
+    // such tile, each stub joined to it.
+    double lay(const std::vector<Tile>& tiles, double x0, double endRoom, double maxWidth, int& row, bool rails) {
+        double x = x0;
+        row = 0;
+        struct Stub {
+            double x, y, tileEnd;
+        };
+        std::vector<Stub> stubs;  // of the current row
+        auto drawRail = [&] {
+            if (stubs.empty()) return;
+            double lo = stubs.front().x, hi = lo;
+            std::string d;
+            for (const auto& st : stubs) {
+                lo = std::min(lo, st.x);
+                hi = std::max(hi, st.tileEnd - 30.0);
+                d += " M" + fmt(st.x) + "," + fmt(top(row) + kRailY) + " V" + fmt(st.y);
+            }
+            path("rail" + std::to_string(row), "M" + fmt(lo - 20) + "," + fmt(top(row) + kRailY) + " H" + fmt(hi + 20) + d, "#7a6a4c", 2, "none",
+                 " stroke-dasharray=\"6 5\"");
+            stubs.clear();
+        };
+        for (std::size_t i = 0; i < tiles.size(); ++i) {
+            const Tile& t = tiles[i];
+            const double room = i + 1 == tiles.size() ? endRoom : 30.0;
+            if (x + t.width + room > maxWidth && x > 60.0 && i > 0) {
+                // The return wire: on to the right, down between the rows, back to the left, down to the next row's signal.
+                const double right = x + 20.0, back = top(row + 1) - 22.0;
+                wire(tiles[i - 1].stage, "M" + fmt(x) + "," + fmt(signal(row)) + " H" + fmt(right) + " V" + fmt(back) + " H30 V" + fmt(signal(row + 1)) + " H60");
+                width = std::max(width, right + 10.0);
+                if (rails) drawRail();
+                ++row;
+                x = 60.0;
+            }
+            placed.push_back({x, row});
+            defs.push_back(shiftTags(t.defs, x, top(row)));
+            body += shiftTags(t.body, x, top(row));
+            if (t.rail) stubs.push_back({x + t.railX, top(row) + t.railY, x + t.width});
+            x += t.width;
+            width = std::max(width, x);
+        }
+        if (rails) drawRail();
+        rows = row + 1;
+        return x;
+    }
+
+    // The SVG text, the wires of one stage numbered so that every id is unique.
+    std::string text() {
+        std::map<std::string, int> seen;
+        std::string out;
+        std::size_t done = 0;
+        for (std::size_t at = body.find("id=\"wire_"); at != std::string::npos; at = body.find("id=\"wire_", at + 1)) {
+            const std::size_t from = at + 9, to = body.find('"', from);
+            const std::string key = body.substr(from, to - from);
+            if (key.rfind("static", 0) == 0 || key.find('-') != std::string::npos) continue;  // "wire_POWER-ot": already a piece of its own
+            const int n = ++seen[key];
+            out += body.substr(done, from - done) + (n == 1 ? key : key + "-" + std::to_string(n));
+            done = to;
+        }
+        out += body.substr(done);
+        const int w = int(std::ceil(width + 20.0)), h = int(std::ceil(top(int(rows) - 1) + kTileHeight + 10.0));
+        std::string d;
+        for (const auto& g : defs)
+            if (!g.empty()) d += g + (g.back() == '\n' ? "" : "\n");
+        return "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"" + std::to_string(w) + "\" height=\"" +
+               std::to_string(h) + "\" viewBox=\"0 0 " + std::to_string(w) + " " + std::to_string(h) + "\">\n<defs>\n" + d + "</defs>\n" + out + "</svg>\n";
+    }
+
+private:
+    std::string prefix;
+    int nVal = 0;
+};
+
+// The name of a fragment's first tube (`T $V ...` -> "V").
+std::string firstTube(const std::string& fragment) {
+    for (const auto& line : lines(fragment)) {
+        const auto t = tokens(line);
+        if (t.size() >= 2 && (t[0] == "T" || t[0] == "P") && t[1].size() > 1 && t[1][0] == '$') return t[1].substr(1);
+    }
+    return {};
+}
+
+}  // namespace
+
+AmpDrawings buildDrawings(const AmpRecipe& recipe, const BlockCatalogue& catalogue) {
+    struct Item {
+        const BlockInstance* inst;
+        const BlockVariantDef* def;
+    };
+    std::vector<Item> pre, power;
+    for (const auto& inst : recipe.blocks) {
+        const BlockVariantDef* def = catalogue.find(inst.kind, inst.variant, inst.version);
+        if (!def) throw std::runtime_error("block " + inst.instance + ": the catalogue has no " + inst.kind + "/" + inst.variant);
+        (isPowerKind(inst.kind) ? power : pre).push_back({&inst, def});
+    }
+
+    // The knob slots, as writeAmpJson gives them.
+    std::map<const BlockInstance*, std::map<std::string, std::string>> slots;
+    std::size_t gain = 0;
+    for (const auto* list : {&pre, &power})
+        for (const auto& it : *list)
+            for (const auto& k : it.def->knobs)
+                slots[it.inst][k.role] = k.role == "gain" ? (gain < 3 ? kGainSlots[gain++] : "gain") : k.role;
+
+    // The stages: the probe labels of the built amp.
+    std::size_t gains = 0, lastGain = 0;
+    for (std::size_t i = 0; i < pre.size(); ++i)
+        if (pre[i].def->kind == "gain") {
+            ++gains;
+            lastGain = i;
+        }
+    std::vector<Tile> preTiles, powerTiles;
+    std::string stage = "INPUT";
+    std::size_t g = 0;
+    for (std::size_t i = 0; i < pre.size(); ++i) {
+        const auto& [inst, def] = pre[i];
+        const std::string what = inst->instance + " (" + def->kind + "/" + def->id + ")";
+        TileNames n;
+        n.instance = inst->instance;
+        if (def->kind == "gain") stage = "V" + std::to_string(++g);
+        else if (def->kind != "input" && (gains == 0 || i > lastGain)) stage = "OUT";
+        n.stage = n.stageB = stage;
+        n.key = n.keyB = inst->instance + "_" + firstTube(def->fragment);
+        n.slots = slots[inst];
+        Tile t;
+        splitTile(substitute(def->tileSvg, n), what, t.defs, t.body);
+        t.width = tileWidth(def->tileSvg, what);
+        t.stage = stage;
+        t.rail = railStub(def->tileSvg, t.railX, t.railY);
+        preTiles.push_back(std::move(t));
+    }
+    for (const auto& [inst, def] : power) {
+        const std::string what = inst->instance + " (" + def->kind + "/" + def->id + ")";
+        TileNames n;
+        n.instance = inst->instance;
+        n.stage = def->kind == "pi" ? "PHASE" : "POWER";
+        n.stageB = n.stage + "_B";
+        n.key = def->kind == "pi" ? "PI" : "PA";
+        n.keyB = "PB";
+        n.slots = slots[inst];
+        Tile t;
+        splitTile(substitute(def->tileSvg, n), what, t.defs, t.body);
+        t.width = tileWidth(def->tileSvg, what);
+        t.stage = n.stage;
+        t.db = marker(def->tileSvg, "tap_db_$", t.dbX, t.dbY);
+        powerTiles.push_back(std::move(t));
+    }
+
+    AmpDrawings out;
+    {
+        // The input jack and the guitar's source resistance with the pickup's capacitance across it, then the tiles, then the arrow.
+        Sheet s("preamp_g");
+        const double y = Sheet::signal(0);
+        const std::string jack = s.gradient("radialGradient", "cx=\"30\" cy=\"" + fmt(y) + "\" r=\"13\" gradientUnits=\"userSpaceOnUse\"", {{"0", "#d9d0b8"}, {"1", "#5f5846"}});
+        s.wire("INPUT", "M43," + fmt(y) + " H60 M96," + fmt(y) + " H130 M50," + fmt(y) + " V" + fmt(y + 40) + " H72 M84," + fmt(y + 40) + " H106 V" + fmt(y));
+        s.body += "<ellipse id=\"jack_in\" cx=\"30\" cy=\"" + fmt(y) + "\" rx=\"13\" ry=\"13\" fill=\"" + jack + "\" stroke=\"#9a8760\" stroke-width=\"1.5\"/>\n";
+        s.body += "<ellipse id=\"jack_hole\" cx=\"30\" cy=\"" + fmt(y) + "\" rx=\"5\" ry=\"5\" fill=\"#14110d\" stroke=\"#3b3329\" stroke-width=\"1\"/>\n";
+        s.resistorH("RSRC", 60, y, "7k");
+        s.capacitor("CPU", 78, y + 40, "110p");
+        int row = 0;
+        const double end = s.lay(preTiles, 130.0, 40.0, kMaxWidth, row, true);
+        const double ay = Sheet::signal(row);
+        const std::string f = s.gradient("linearGradient", "x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\"", {{"0", "#d9b866"}, {"1", "#8a6d2c"}});
+        s.path("next_power", "M" + fmt(end + 4) + "," + fmt(ay - 8) + " V" + fmt(ay + 8) + " L" + fmt(end + 26) + "," + fmt(ay) + " Z", "#8c7a55", 1.5, f);
+        s.width = std::max(s.width, end + 26);
+        out.preampSvg = s.text();
+    }
+    {
+        // From the preamp (an arrow in), the phase inverter and the power block, the output transformer's secondary to the speaker.
+        Sheet s("power_g");
+        const double y = Sheet::signal(0);
+        const std::string f = s.gradient("linearGradient", "x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\"", {{"0", "#d9b866"}, {"1", "#8a6d2c"}});
+        s.path("", "M8," + fmt(y - 8) + " V" + fmt(y + 8) + " L30," + fmt(y) + " Z", "#8c7a55", 1.5, f);
+        s.wire("OUT-in", "M30," + fmt(y) + " H40");
+        int row = 0;
+        const double end = s.lay(powerTiles, 40.0, 90.0, 1e9, row, false);  // one row: a phase inverter and a power block are about 1400 wide
+        // The second phase: from the phase inverter's db marker down under both tiles and up to the power block's.
+        if (powerTiles.size() == 2 && powerTiles[0].db && powerTiles[1].db) {
+            const double top = Sheet::top(0), x0 = s.placed[0].first + powerTiles[0].dbX, x1 = s.placed[1].first + powerTiles[1].dbX;
+            s.wire("PHASE", "M" + fmt(x0) + "," + fmt(top + powerTiles[0].dbY) + " V" + fmt(top + 356) + " H" + fmt(x1) + " V" + fmt(top + powerTiles[1].dbY));
+        }
+        const double sy = Sheet::signal(row), cx = end + 44, top = sy + 14;
+        s.wire("SPEAKER", "M" + fmt(end) + "," + fmt(sy) + " H" + fmt(cx) + " V" + fmt(top));
+        const std::string mf = s.gradient("linearGradient", "x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\"", {{"0", "#6b6350"}, {"1", "#2a251d"}});
+        const std::string cf = s.gradient("linearGradient", "x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\"", {{"0", "#4a4338"}, {"1", "#16130f"}});
+        s.body += "<rect id=\"spk_magnet_p\" x=\"" + fmt(cx - 10) + "\" y=\"" + fmt(top) + "\" width=\"20\" height=\"10\" rx=\"2\" fill=\"" + mf +
+                  "\" stroke=\"#9a8760\" stroke-width=\"1.5\"/>\n";
+        s.path("spk_cone_p", "M" + fmt(cx - 10) + "," + fmt(top + 10) + " H" + fmt(cx + 10) + " L" + fmt(cx + 24) + "," + fmt(top + 52) + " H" + fmt(cx - 24) + " Z",
+               "#9a8760", 1.5, cf);
+        s.body += "<ellipse id=\"spk_dust_p\" cx=\"" + fmt(cx) + "\" cy=\"" + fmt(top + 45) + "\" rx=\"10\" ry=\"3\" fill=\"#0d0c0a\" stroke=\"none\" stroke-width=\"1\"/>\n";
+        s.width = std::max(s.width, cx + 24);
+        out.powerSvg = s.text();
+    }
+    return out;
 }
 
 }  // namespace sas
