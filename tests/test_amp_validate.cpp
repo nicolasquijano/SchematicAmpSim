@@ -197,15 +197,38 @@ TEST_CASE("an amp too quiet for its hum is refused") {
 }
 
 TEST_CASE("an amp that squeals once it has been played is refused") {
-    // Positive feedback from the second gain stage's output back to the first grid (a monolithic build, so the two stages share a netlist),
-    // tuned so the loop gain is only just over 1 with both gain pots at 0.8: from rest the oscillation grows so slowly that 2 s of silence
-    // stay quiet (108M still starts within 2 s, 111M never oscillates), but once a note has played it holds at volts.
-    AmpDef def = buildRecipe({{"input", "high"}, {"gain", "normal"}, {"gain", "normal"}, {"stack", "marshall"}, {"master", "volume"}, {"pi", "longtail"}, {"power", "el34x4"}}, true);
-    def.preamp.netlistText += "\nR RFB G2_c G1_in 110M\n";
-    const ValidationResult r = validateAmp(def, builtGainKnobs(def));
-    std::string why;
-    for (const auto& s : r.reasons) why += "\n  " + s;
-    INFO(why);
-    CHECK_FALSE(r.ok);
-    CHECK(why.find("squeals after a note") != std::string::npos);
+    // Positive feedback from the second gain stage's output back to the first grid (a monolithic build, so the two stages share a netlist)
+    // through a resistor RFB: the smaller it is, the more loop gain. The window where the loop gain is just over 1 is only a few percent wide
+    // and moves with the blocks, so a sweep of values brackets it instead of one tuned number:
+    //  - "rest-silent" is what the old check (2 s of silence at the default knobs, the validator's "with no input at the default knobs"
+    //    reason) sees: no such reason. Such an amp can still squeal after a note with the gain pots at 0.8: that is the kick-and-decay check's
+    //    own reason ("squeals after a note"), and a value that has only this reason is one the old rest-only check could not refuse;
+    //  - a high RFB (little feedback) must be accepted, a low one (a lot) refused, and the sweep must hold at least one rest-silent value that
+    //    squeals after a note.
+    std::map<int, std::string> verdict;  // RFB in megohms -> "ok", "rest" (squeals at rest), "kick" (silent at rest, squeals after a note)
+    for (int megohms : {400, 200, 130, 125, 120, 115, 110, 105, 100, 95, 90, 80, 60, 30}) {
+        AmpDef def = buildRecipe({{"input", "high"}, {"gain", "normal"}, {"gain", "normal"}, {"stack", "marshall"}, {"master", "volume"}, {"pi", "longtail"}, {"power", "el34x4"}}, true);
+        def.preamp.netlistText += "\nR RFB G2_c G1_in " + std::to_string(megohms) + "M\n";
+        const ValidationResult r = validateAmp(def, builtGainKnobs(def));
+        std::string why;
+        bool atRest = false, afterNote = false;
+        for (const auto& s : r.reasons) {
+            why += "\n  " + s;
+            atRest = atRest || s.find("squeals with no input at the default knobs") != std::string::npos;
+            afterNote = afterNote || s.find("squeals after a note") != std::string::npos;
+        }
+        INFO(megohms << "M:" << why);
+        // Whatever the reason, an amp that squeals is never ok, and an amp that is ok has no reason at all.
+        CHECK((r.ok == r.reasons.empty()));
+        if (atRest || afterNote) CHECK_FALSE(r.ok);
+        verdict[megohms] = atRest ? "rest" : afterNote ? "kick" : r.reasons.empty() ? "ok" : "other";
+        if (std::getenv("SAS_SQUEAL_VERBOSE")) std::printf("RFB %dM: %s (%zu reasons)%s\n", megohms, verdict[megohms].c_str(), r.reasons.size(), why.c_str());
+        CHECK(verdict[megohms] != "other");
+    }
+    CHECK(verdict[400] == "ok");  // well below the threshold (a tenth of the loop gain)
+    CHECK(verdict[200] == "ok");
+    CHECK(verdict[30] != "ok");   // far above it
+    bool kickOnly = false;
+    for (const auto& [m, v] : verdict) kickOnly = kickOnly || v == "kick";
+    CHECK(kickOnly);  // at least one value is silent at rest and squeals once a note has played
 }
