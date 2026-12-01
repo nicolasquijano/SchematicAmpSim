@@ -7,6 +7,7 @@ add_executable(sas_tests
   test_preamp.cpp
   test_amp.cpp
   test_amp_blocks.cpp
+  test_amp_builder.cpp
   test_netlist.cpp
   test_embedded.cpp
   test_chain.cpp

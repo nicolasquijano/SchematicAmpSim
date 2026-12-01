@@ -1,0 +1,59 @@
+#pragma once
+// The amp builder: turns a recipe (an ordered list of catalogue blocks) into amp.json text and the netlists it names, loaded like any
+// factory amp through loadAmpDef (see docs/superpowers/specs/2026-11-30-amp-builder-design.md).
+//
+// How a fragment (BlockVariantDef::fragment / inputLoad) is written:
+//  - `$name` is replaced by `<instance>_name` (parts and the block's own nodes: `R $R1 in $p 100k` -> `G2_R1`, node `G2_p`). Anything
+//    without `$` is left as written: the ports, "0" and "x", and the fixed names a power section shares between its blocks (VHT, VBIAS,
+//    the transformer tap the feedback resistor hangs on...).
+//  - The ports are whole tokens equal to the variant's `in` / `out`. The first preamp block's in becomes "in" (the guitar's source
+//    resistor), the last preamp block's out becomes "y" (the preamp output), the first block of the power section's in becomes "pin"
+//    (driven by VAUDIO), the power block's out keeps its name (power.output_node). Between two blocks, n's out and n+1's in become the
+//    one node `<instance n+1>_<in of n+1>`.
+//  - Comment lines `*@knob {json}` give the pot of each knob role the variant lists, in amp.json form plus "role":
+//      *@knob {"role":"gain","default":0.6,"pot":{"type":"wiper","top":"$VR1T","bottom":"$VR1B","total":1e6,"taper":"log"}}
+//    and for "presence" the amp.json "power.presence" object: *@knob {"role":"presence","resistor":"$VR6","scale":5000,"min_ohms":50,"default":0.5}
+//  - `*@power {json}` (pi and power blocks): keys merged into amp.json "power" (ht_source, ht_node, load_resistor, nfb_resistor, bias,
+//    tubes, supply, ...). The builder fills netlist, tolerance, input_source (VAUDIO), rail_node (x) and output_node.
+//  - The probe of a gain block is the plate of its first `T` line.
+//  - inputLoad: the linear load the block puts on the node before it, its `$` names prefixed with the block's own instance (write the
+//    same `$` names as the fragment, so a component edit reaches the copy too) and its `in` port at that node. It is repeated at the end
+//    of the stage before a cut, and at "y" for the first block of the power section.
+
+#include <map>
+#include <string>
+#include <vector>
+
+#include "sas/amp_blocks.h"
+#include "sas/amp_def.h"
+
+namespace sas {
+
+struct BlockInstance {
+    std::string instance, kind, variant;  // instance: "G1", "G2", "I1", "S1" ... never reused in a recipe
+    int version = 1;
+};
+
+struct AmpRecipe {
+    std::string id, name, colour;                // id: UUID text; colour: "#rrggbb"
+    std::vector<BlockInstance> blocks;           // order = signal order
+    std::map<std::string, double> partFactors;   // component edits by prefixed part name
+    int nextInstance = 1;                        // counter for new instance ids
+};
+
+struct AmpBuildResult {
+    bool ok = false;
+    std::string error;
+    std::string ampJson;
+    std::map<std::string, std::string> files;    // preamp.net, stage2.net ..., poweramp.net
+    std::vector<std::string> partNames;          // every R/C name in the netlists, prefixed (the fixed input parts as they are; not the repeated loads)
+};
+
+// Preamp blocks are cut into stages after every gain block (unless `monolithic`: one preamp netlist, the reference for tests); the pi and
+// power blocks are the power amp's netlist. ok == false with a reason in `error` for a recipe that cannot be built.
+AmpBuildResult buildAmp(const AmpRecipe& recipe, const BlockCatalogue& catalogue, bool monolithic = false);
+
+// loadAmpDef(result.ampJson, reader over result.files); throws std::runtime_error on a failed build.
+AmpDef loadBuiltAmp(const AmpBuildResult& result);
+
+}  // namespace sas

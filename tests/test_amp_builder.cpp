@@ -1,0 +1,284 @@
+#include <catch2/catch_test_macros.hpp>
+
+#include <algorithm>
+#include <cmath>
+#include <set>
+#include <stdexcept>
+
+#include "sas/amp_builder.h"
+#include "sas/poweramp.h"
+#include "sas/preamp.h"
+
+using namespace sas;
+
+namespace {
+
+// Stub variants taken from the JCM800 2203 (amps/jcm800_2203): small, but a real circuit, so the built amp also runs.
+BlockVariantDef variant(const std::string& kind, const std::string& id, std::vector<std::string> knobs, double milliamps,
+                        const std::string& fragment, const std::string& inputLoad, const std::string& in = "in", const std::string& out = "out") {
+    BlockVariantDef v;
+    v.kind = kind;
+    v.id = id;
+    v.label = id;
+    v.in = in;
+    v.out = out;
+    for (auto& k : knobs) v.knobs.push_back({k});
+    v.supplyMilliamps = milliamps;
+    v.fragment = fragment;
+    v.inputLoad = inputLoad;
+    v.tileSvg = "<svg/>";
+    return v;
+}
+
+BlockCatalogue stubCatalogue() {
+    BlockCatalogue c;
+    c.add(variant("input", "high", {}, 0,
+                  "R $R2 in 0 1M\n"
+                  "R $R3 in out 68k\n",
+                  ""));
+    // V1A of the 2203 with its coupling cap into a gain pot; the pot's wiper is the output.
+    c.add(variant("gain", "normal", {"gain"}, 1.0,
+                  "*@knob {\"role\":\"gain\",\"default\":0.6,\"pot\":{\"type\":\"wiper\",\"top\":\"$VRT\",\"bottom\":\"$VRB\",\"total\":1e6,\"taper\":\"log\"}}\n"
+                  "C $CIN in 0 100p\n"
+                  "T $V in $p $k 12AX7\n"
+                  "R $RP x $p 100k\n"
+                  "R $RK $k 0 2.7k\n"
+                  "C $CK $k 0 0.68u\n"
+                  "C $CC $p $c 0.022u\n"
+                  "R $VRT $c out 1\n"
+                  "R $VRB out 0 1\n",
+                  "C $CIN in 0 100p\n"));
+    c.add(variant("stack", "marshall", {"treble", "bass", "middle"}, 0,
+                  "*@knob {\"role\":\"treble\",\"default\":0.6,\"pot\":{\"type\":\"wiper\",\"top\":\"$VR3T\",\"bottom\":\"$VR3B\",\"total\":220e3,\"taper\":\"linear\"}}\n"
+                  "*@knob {\"role\":\"bass\",\"default\":0.5,\"pot\":{\"type\":\"variable\",\"resistor\":\"$VR5\",\"total\":1e6,\"taper\":\"log\"}}\n"
+                  "*@knob {\"role\":\"middle\",\"default\":0.5,\"pot\":{\"type\":\"wiper\",\"top\":\"$VR4T\",\"bottom\":\"$VR4B\",\"total\":22e3,\"taper\":\"linear\"}}\n"
+                  "R $R15 in $m 33k\n"
+                  "C $C10 in $t 470p\n"
+                  "R $VR3T $t out 1\n"
+                  "R $VR3B out $n1 1\n"
+                  "C $C11 $m $n1 0.022u\n"
+                  "R $VR5 $n1 $n2 1\n"
+                  "R $VR4T $n2 $wm 1\n"
+                  "R $VR4B $wm 0 1\n"
+                  "C $C12 $m $wm 0.022u\n",
+                  "R $R15 in $m 33k\n"
+                  "C $C12 $m 0 0.022u\n"));
+    c.add(variant("master", "volume", {"master"}, 0,
+                  "*@knob {\"role\":\"master\",\"default\":0.5,\"pot\":{\"type\":\"wiper\",\"top\":\"$VR2T\",\"bottom\":\"$VR2B\",\"total\":1e6,\"taper\":\"log\"}}\n"
+                  "R $VR2T in out 1\n"
+                  "R $VR2B out 0 1\n",
+                  ""));
+    // The 2203's long-tailed pair with the feedback and presence network; `bk` is the power block's transformer tap.
+    c.add(variant("pi", "longtail", {"presence"}, 0,
+                  "*@knob {\"role\":\"presence\",\"resistor\":\"$VR6\",\"scale\":5000,\"min_ohms\":50,\"default\":0.5}\n"
+                  "*@power {\"nfb_resistor\":\"$R22\"}\n"
+                  "C $C9 in $ga 0.022u\n"
+                  "R $R17 $ga $f1 1M\n"
+                  "R $R16 $kc $f1 470\n"
+                  "R $R19 $f1 $gb 1M\n"
+                  "C $C15 $gb $f2 0.1u\n"
+                  "R $R20 $f1 $f2 10k\n"
+                  "R $R23 $f2 0 4.7k\n"
+                  "T $V3A $ga $pa $kc 12AX7\n"
+                  "T $V3B $gb $pb $kc 12AX7\n"
+                  "R $R18 x $pa 82k\n"
+                  "R $R21 x $pb 100k\n"
+                  "C $C14 $pa out 0.022u\n"
+                  "C $C16 $pb db 0.022u\n"
+                  "C $C18 out db 47p\n"
+                  "C $C17 $f2 $pr 0.1u\n"
+                  "R $VR6 $pr 0 5k\n"
+                  "R $R22 bk $f2 100k\n",
+                  "R $R17 in 0 1M\n"));
+    c.add(variant("power", "el34x4", {}, 0,
+                  "*@power {\"ht_source\":\"VHT\",\"ht_node\":\"a\",\"load_resistor\":\"$RLOAD\","
+                  "\"bias\":{\"source\":\"VBIAS\",\"idle_resistors\":[\"$DCR_PT\",\"$DCR_PB\"],\"tubes_per_half\":2},"
+                  "\"tubes\":[{\"name\":\"EL34\",\"model\":\"EL34\",\"pmax_w\":25.0,\"bias_scale\":1.0}]}\n"
+                  "S VHT a 1 490\n"
+                  "S VBIAS $nb 54k -93.6\n"
+                  "R $R24 in $bias 220k\n"
+                  "R $R25 $bias db 220k\n"
+                  "C $C19 $bias 0 10u\n"
+                  "R $R27 $bias $nb 15k\n"
+                  "R $R26 $bias $rv 47k\n"
+                  "R $RV1 $rv 0 11k\n"
+                  "C $C20 $nb 0 10u\n"
+                  "R $R31 in $g45 2.8k\n"
+                  "R $R32 db $g67 2.8k\n"
+                  "P $V4 $g45 $pt $s45 0 EL34 2\n"
+                  "P $V5 $g67 $pbm $s67 0 EL34 2\n"
+                  "R $R35 $sb $s45 500\n"
+                  "R $R36 $sb $s67 500\n"
+                  "R $DCR_PT $pt $npt 40\n"
+                  "R $DCR_PB $pbm $npb 40\n"
+                  ".param n16 = 2*1/sqrt(1900/16)\n"
+                  ".xfmr $OT L=3.5 SAT=4.7\n"
+                  "  W $npt a 1 pri\n"
+                  "  W a $npb 1 pri\n"
+                  "  W t16 $t8 0.2929*n16 sec\n"
+                  "  W $t8 bk 0.2071*n16 sec\n"
+                  "  W bk 0 0.5*n16 sec\n"
+                  "  K pri pri 0.9998\n"
+                  "  K pri sec 0.9993\n"
+                  "  K sec sec 0.9998\n"
+                  ".end\n"
+                  "R $RLOAD t16 0 16\n"
+                  "R $T3 a $sb 100\n"
+                  "C $C22 $sb 0 100u\n"
+                  "R $R29 $sb x 10k\n"
+                  "C $C21X x 0 50u\n"
+                  "R $RPREAMP x 0 56k\n",
+                  "", "in", "t16"));
+    return c;
+}
+
+AmpRecipe twoStageRecipe() {
+    AmpRecipe r;
+    r.id = "6f1c2d4e-0000-4000-8000-000000000001";
+    r.name = "Test amp";
+    r.colour = "#c08040";
+    r.blocks = {{"I1", "input", "high", 1},  {"G1", "gain", "normal", 1}, {"G2", "gain", "normal", 1}, {"S1", "stack", "marshall", 1},
+                {"M1", "master", "volume", 1}, {"PI1", "pi", "longtail", 1}, {"P1", "power", "el34x4", 1}};
+    r.nextInstance = 8;
+    return r;
+}
+
+std::vector<std::string> namesOf(const AmpBuildResult& r, const std::string& prefix) {
+    std::vector<std::string> out;
+    for (const auto& n : r.partNames)
+        if (n.rfind(prefix, 0) == 0) out.push_back(n);
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
+// A short 0.1 V sine through the preamp and the power amp: every stage solves and nothing diverges.
+void play(const AmpDef& def) {
+    Preamp pre(def, 48000.0, 410.0);
+    PowerAmp power(def, 48000.0);
+    double peak = 0.0;
+    bool finite = true;
+    for (int i = 0; i < 4800; ++i) {
+        const double out = power.process(pre.process(0.1 * std::sin(2.0 * 3.14159265358979 * 220.0 * i / 48000.0)));
+        finite = finite && std::isfinite(out);
+        peak = std::max(peak, std::abs(out));
+    }
+    CHECK(finite);
+    CHECK(pre.newtonFailures() == 0);
+    CHECK(peak > 0.0);
+}
+
+}  // namespace
+
+TEST_CASE("a recipe builds and loads") {
+    const BlockCatalogue cat = stubCatalogue();
+    const AmpRecipe recipe = twoStageRecipe();
+    const AmpBuildResult result = buildAmp(recipe, cat);
+    INFO(result.error);
+    REQUIRE(result.ok);
+
+    const AmpDef def = loadBuiltAmp(result);
+    CHECK(def.id == recipe.id);
+    CHECK(def.name == "Test amp");
+    REQUIRE(def.preamp.stages.size() == 2);
+    CHECK(def.preamp.stages[0].links.size() == 1);
+    CHECK(def.preamp.stages[0].links[0].from == "G2_in");
+    CHECK(result.files.count("preamp.net") == 1);
+    CHECK(result.files.count("stage2.net") == 1);
+    CHECK(result.files.count("stage3.net") == 1);
+    CHECK(result.files.count("poweramp.net") == 1);
+    // The next block's linear load is repeated before the cut, and the link source sits at the cut node.
+    CHECK(result.files.at("preamp.net").find("C G2_CIN G2_in 0 100p") != std::string::npos);
+    CHECK(result.files.at("stage2.net").find("S VL2 G2_in 1 0") != std::string::npos);
+    CHECK(result.files.at("stage3.net").find("R PI1_R17 y 0 1M") != std::string::npos);
+    // Supply: 2 mA in all; the first two stages draw 1 mA each, the third none.
+    CHECK(result.files.at("preamp.net").find("V VRAIL x 200 450") != std::string::npos);
+    CHECK(result.files.at("stage3.net").find("V VRAIL x 100 450") != std::string::npos);
+
+    // Knobs on the plugin's slots.
+    CHECK(def.preamp.knobs[def.knobIndex("volume")].pot.top == "G1_VRT");
+    CHECK(def.preamp.knobs[def.knobIndex("volume2")].pot.top == "G2_VRT");
+    CHECK(def.preamp.knobs[def.knobIndex("bass")].pot.resistor == "S1_VR5");
+    CHECK(def.preamp.knobs[def.knobIndex("master")].pot.top == "M1_VR2T");
+    CHECK(def.power.presenceResistor == "PI1_VR6");
+    CHECK(def.power.nfbResistor == "PI1_R22");
+    CHECK(def.power.outputNode == "t16");
+    REQUIRE(def.probes.size() == 3);
+    CHECK(def.probes[0].label == "V1");
+    CHECK(def.probes[0].node == "G1_p");
+    CHECK(def.probes[1].node == "G2_p");
+    CHECK(def.probes[2].label == "OUT");
+
+    // Part names: unique, each one prefixed with an instance of the recipe or one of the fixed input parts.
+    const std::set<std::string> fixed{"RSRC", "RPU1", "RPU2", "CPU", "RPL", "SWK1", "SWK2", "SWK4", "CCAB1", "CCAB2", "CCAB4"};
+    const std::set<std::string> unique(result.partNames.begin(), result.partNames.end());
+    CHECK(unique.size() == result.partNames.size());
+    for (const auto& name : result.partNames) {
+        bool prefixed = false;
+        for (const auto& b : recipe.blocks) prefixed = prefixed || name.rfind(b.instance + "_", 0) == 0;
+        INFO(name);
+        CHECK((prefixed || fixed.count(name) == 1));
+    }
+    CHECK(unique.count("G2_RP") == 1);
+    CHECK(unique.count("P1_RLOAD") == 1);
+
+    play(def);
+
+    // The same amp as one preamp netlist: no cuts, no stages.
+    const AmpBuildResult mono = buildAmp(recipe, cat, true);
+    INFO(mono.error);
+    REQUIRE(mono.ok);
+    const AmpDef monoDef = loadBuiltAmp(mono);
+    CHECK(monoDef.preamp.stages.empty());
+    CHECK(mono.files.count("stage2.net") == 0);
+    CHECK(mono.files.at("preamp.net").find("V VRAIL x 100 450") != std::string::npos);
+    CHECK(mono.files.at("preamp.net").find("S VL") == std::string::npos);
+    CHECK(mono.partNames == result.partNames);
+    play(monoDef);
+}
+
+TEST_CASE("a fourth gain pot is refused") {
+    const BlockCatalogue cat = stubCatalogue();
+    AmpRecipe r = twoStageRecipe();
+    r.blocks.insert(r.blocks.begin() + 3, {{"G3", "gain", "normal", 1}, {"G4", "gain", "normal", 1}});
+    const AmpBuildResult result = buildAmp(r, cat);
+    CHECK_FALSE(result.ok);
+    CHECK(result.error.find("gain") != std::string::npos);
+    CHECK_THROWS_AS(loadBuiltAmp(result), std::runtime_error);
+
+    // Three are fine.
+    r.blocks.erase(r.blocks.begin() + 4);
+    const AmpBuildResult three = buildAmp(r, cat);
+    INFO(three.error);
+    CHECK(three.ok);
+    CHECK(loadBuiltAmp(three).preamp.stages.size() == 3);
+
+    // A block the catalogue does not have names itself.
+    r.blocks[1].variant = "nope";
+    r.blocks[1].version = 3;
+    const AmpBuildResult missing = buildAmp(r, cat);
+    CHECK_FALSE(missing.ok);
+    CHECK(missing.error.find("gain") != std::string::npos);
+    CHECK(missing.error.find("nope") != std::string::npos);
+    CHECK(missing.error.find("3") != std::string::npos);
+}
+
+TEST_CASE("inserting a stage keeps the other names") {
+    const BlockCatalogue cat = stubCatalogue();
+    AmpRecipe r = twoStageRecipe();
+    const AmpBuildResult before = buildAmp(r, cat);
+    INFO(before.error);
+    REQUIRE(before.ok);
+
+    r.blocks.insert(r.blocks.begin() + 2, {"G3", "gain", "normal", 1});  // before G2
+    const AmpBuildResult after = buildAmp(r, cat);
+    INFO(after.error);
+    REQUIRE(after.ok);
+
+    for (const char* prefix : {"G1_", "G2_", "S1_", "M1_", "PI1_", "P1_"}) {
+        INFO(prefix);
+        CHECK(!namesOf(before, prefix).empty());
+        CHECK(namesOf(before, prefix) == namesOf(after, prefix));
+    }
+    CHECK(namesOf(after, "G3_").size() == namesOf(after, "G2_").size());
+    CHECK(loadBuiltAmp(after).preamp.stages.size() == 3);
+}
