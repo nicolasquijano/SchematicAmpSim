@@ -4863,3 +4863,103 @@ TEST_CASE("a five-stage user amp in lane B answers its own GAIN 3, 4 and 5 knobs
     }
     checkResetsGainPots(p, 1);
 }
+
+namespace {
+
+int factoryAmpIndex(SasProcessor& p, const std::string& id) {
+    for (std::size_t i = 0; i < p.amps().size(); ++i)
+        if (p.amps()[i].id == id) return int(i);
+    return -1;
+}
+
+// Loads `state` into a fresh, playing processor (after `touch` ran on it, as a host loading a project into a used instance would), lets lane B
+// build its amp, and returns the second amp's clean_gain__2 value and the level of the output.
+struct LoadedLaneB {
+    float cleanGain2 = -1.0f, gain42 = -1.0f, gain52 = -1.0f;
+    double level = 0.0;
+};
+LoadedLaneB loadLaneB(const juce::MemoryBlock& state, int amp, const std::function<void(SasProcessor&)>& touch) {
+    SasProcessor q;
+    q.prepareToPlay(48000.0, 512);
+    touch(q);
+    q.setStateInformation(state.getData(), int(state.getSize()));
+    LoadedLaneB r;
+    r.cleanGain2 = q.apvts.getRawParameterValue(RackState::paramId(ids::cleanGain, 1))->load();
+    r.gain42 = q.apvts.getRawParameterValue(RackState::paramId(ids::gain4, 1))->load();
+    r.gain52 = q.apvts.getRawParameterValue(RackState::paramId(ids::gain5, 1))->load();
+    for (int i = 0; i < 3000 && q.runningAmpIndex(1) != amp; ++i) {
+        run(q, 1);
+        juce::Thread::sleep(5);
+    }
+    REQUIRE(q.runningAmpIndex(1) == amp);
+    run(q, 150);
+    double sum = 0.0;
+    for (int b = 0; b < 10; ++b) sum += rms(run(q, 1, 220.0, 0.05));
+    r.level = sum / 10.0;
+    return r;
+}
+
+// A project with `ampId` in lane B only (lane A keeps its cabinet, at the mixer's lowest level), its clean_gain__2 at `cleanGain2`.
+juce::MemoryBlock laneBProject(const std::string& ampId, float cleanGain2, int& amp) {
+    SasProcessor a;
+    a.prepareToPlay(48000.0, 512);
+    amp = factoryAmpIndex(a, ampId);
+    REQUIRE(amp >= 0);
+    REQUIRE(addSecondAmp(a));
+    REQUIRE(a.removeModule({ModuleType::Amp, 0}));
+    setParam(a, ids::mixLevelA, -24.0f);
+    setParam(a, RackState::paramId(ids::amp, 1).toRawUTF8(), float(amp));
+    setParam(a, RackState::paramId(ids::sel[0], 1).toRawUTF8(), 0.0f);  // the channel whose GAIN is clean_gain
+    setParam(a, RackState::paramId(ids::cleanGain, 1).toRawUTF8(), cleanGain2);
+    return stateOf(a);
+}
+
+}  // namespace
+
+TEST_CASE("a project older than the second amp's gain pots 3 to 5 plays its lane-B amp's clean gain at the amp's own default") {
+    JuceInit init;
+    // In 0.9.0-beta a lane-B amp played its clean_gain knob at the circuit default (there was no clean_gain__2); the factory amps with that knob.
+    const std::vector<std::pair<std::string, double>> amps{{"german_fireball", 0.05}, {"german_trio", 0.6}};
+    for (const auto& [ampId, knobDefault] : amps) {
+        INFO(ampId);
+        const float atDefault = float(10.0 * knobDefault);
+        int amp = -1;
+        const juce::MemoryBlock withKnob = laneBProject(ampId, atDefault, amp);
+        // The same project as 0.9.0-beta saved it: without the three lane-B parameters.
+        auto xml = xmlOf(withKnob);
+        REQUIRE(xml != nullptr);
+        int removed = 0;
+        for (const char* base : {ids::cleanGain, ids::gain4, ids::gain5})
+            for (auto* e = xml->getFirstChildElement(); e != nullptr; e = e->getNextElement())
+                if (e->hasTagName("PARAM") && e->getStringAttribute("id") == RackState::paramId(base, 1)) {
+                    xml->removeChildElement(e, true);
+                    ++removed;
+                    break;
+                }
+        REQUIRE(removed == 3);
+        juce::MemoryBlock old;
+        juce::AudioProcessor::copyXmlToBinary(*xml, old);
+
+        // The reference: the same amp with the knob at the amp's default, saved by this version (the pre-fix build is not in the suite).
+        const LoadedLaneB reference = loadLaneB(withKnob, amp, [](SasProcessor&) {});
+        REQUIRE(reference.cleanGain2 == Catch::Approx(atDefault));
+        REQUIRE(reference.level > 1e-4);
+        // A knob far from the default is clearly another sound: the comparisons below can tell.
+        int ampAgain = -1;
+        const LoadedLaneB atFive = loadLaneB(laneBProject(ampId, atDefault < 2.5f ? 9.0f : 0.5f, ampAgain), amp, [](SasProcessor&) {});
+        INFO("level at the default " << reference.level << ", far from it " << atFive.level);
+        CHECK(std::abs(atFive.level - reference.level) > 0.05 * reference.level);
+
+        const LoadedLaneB fresh = loadLaneB(old, amp, [](SasProcessor&) {});
+        const LoadedLaneB touched = loadLaneB(old, amp, [](SasProcessor& q) {
+            for (const char* base : {ids::cleanGain, ids::gain4, ids::gain5}) setParam(q, RackState::paramId(base, 1).toRawUTF8(), 9.0f);
+        });
+        for (const LoadedLaneB* r : {&fresh, &touched}) {
+            CHECK(r->cleanGain2 == Catch::Approx(atDefault));
+            CHECK(r->gain42 == Catch::Approx(5.0f));  // no gain4 / gain5 knob on these amps: the parameter's default
+            CHECK(r->gain52 == Catch::Approx(5.0f));
+            INFO("level " << r->level << ", reference " << reference.level);
+            CHECK(r->level == Catch::Approx(reference.level).epsilon(0.01));
+        }
+    }
+}

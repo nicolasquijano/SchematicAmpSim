@@ -595,6 +595,7 @@ private:
     bool installUserAmp(int slot, sas::AmpDef def, const std::map<std::string, double>& partFactors, std::optional<std::uint64_t> generation = {});
     void clearUserSlot(int slot);
     void restoreUserAmps(const juce::ValueTree& tree);
+    void restoreLaneBGainPots(const juce::XmlElement& saved);  // a project older than clean_gain__2, gain4__2, gain5__2
 
     // Per amp: the APVTS value behind each preamp knob (nullptr = the knob's default) and presence.
     struct AmpParams {

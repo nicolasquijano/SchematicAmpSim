@@ -189,6 +189,30 @@ void SasProcessor::restoreUserAmps(const juce::ValueTree& tree) {
     }
 }
 
+// The second amp's gain pots 3 to 5 (clean_gain__2, gain4__2, gain5__2) came after 0.9.0-beta: until then a lane-B amp played those knobs at
+// its own circuit default. A project older than them sets each one to that default (the amp's ui knob, 0..1, times 10, as readSettings reads
+// it back) so it sounds as it did; when the amp has no such knob, to the parameter's default, whatever the running instance had.
+// `saved` is the project as read (replaceState adds the missing parameters to the tree it is given, so that one cannot tell).
+void SasProcessor::restoreLaneBGainPots(const juce::XmlElement& saved) {
+    const int amp = int(apvts.getRawParameterValue(RackState::paramId(ids::amp, 1))->load() + 0.5f);
+    const sas::AmpDef def = ampDef(juce::jlimit(0, int(amps().size()) - 1, amp));
+    for (const char* base : {ids::cleanGain, ids::gain4, ids::gain5}) {
+        const juce::String id = RackState::paramId(base, 1);
+        bool present = false;
+        for (const auto* e : saved.getChildWithTagNameIterator("PARAM")) present = present || e->getStringAttribute("id") == id;
+        if (present) continue;  // saved by a version that has it
+        auto* param = apvts.getParameter(id);
+        if (param == nullptr) continue;
+        float plain = param->convertFrom0to1(param->getDefaultValue());
+        for (const auto& u : def.ui) {
+            if (u.param != base) continue;
+            if (!u.knob.empty()) plain = float(10.0 * def.preamp.knobs[def.knobIndex(u.knob)].def);
+            else if (!u.powerKnob.empty()) plain = float(10.0 * def.power.knobs[def.powerKnobIndex(u.powerKnob)].def);
+        }
+        param->setValueNotifyingHost(param->convertTo0to1(plain));
+    }
+}
+
 void SasProcessor::setStateInformation(const void* data, int size) {
     std::unique_ptr<juce::XmlElement> xml(getXmlFromBinary(data, size));
     if (!xml || !xml->hasTagName(apvts.state.getType())) return;
@@ -196,6 +220,7 @@ void SasProcessor::setStateInformation(const void* data, int size) {
     apvts.replaceState(tree);
     restoreParts(tree);
     restoreUserAmps(tree);
+    restoreLaneBGainPots(*xml);
     // A state from before the rack has no order: it comes from the old parameters.
     if (const auto rack = tree.getChildWithName("RACK"); rack.isValid()) rackOrder_ = RackState::fromTree(rack);
     else rackOrder_ = RackState::fromLegacy(apvts, tree.hasProperty("namPedalData"));
