@@ -442,7 +442,7 @@ public:
     float multiWeightShown(int slot) const { return slot >= 0 && slot < kMultiSlots ? multiShown_[slot].load() : 0.0f; }
 
     // Amps available in this build (the factory amps in their order, then the user slots) and the one the "amp" parameter selects.
-    // Message thread: the amp of a user slot is replaced there (takeFinishedUserAmps).
+    // Message thread: a user slot's entry is only replaced there (see userPlay_).
     const std::vector<sas::AmpDef>& amps() const { return defs_; }
     // The user slots ("User amp 1" .. "User amp 8" at the end of the "amp" choice list): each holds a recipe of the amp builder (project state).
     // setUserRecipe builds and validates it on a background thread; the slot plays the last version that passed (an empty slot, or one whose
@@ -456,8 +456,9 @@ public:
     UserAmpStatus userAmpStatus(int slot) const { return userAmps_->status(slot); }
     // The Circuit page's drawings of the amp the slot plays.
     sas::AmpDrawings userAmpDrawings(int slot) const { return userAmps_->drawings(slot); }
-    // Puts the amps whose build finished into their slots (status Ready or Failed). The async update does it as soon as a build finishes; a
-    // test, which has no message loop, calls it itself.
+    // Puts the amps whose build finished into their slots (status Ready or Failed), and brings amps() up to date with what the slots play. The
+    // async update does it as soon as a build finishes; a test, which has no message loop, calls it itself. Opening a project does not need
+    // it: setStateInformation installs each slot's last passing amp before it returns.
     void takeFinishedUserAmps();
     int selectedAmpIndex(int instance = 0) const;
     // The amp whose circuits are processing audio right now (differs from the selection while a
@@ -572,14 +573,22 @@ private:
     void restoreParts(const juce::ValueTree& tree);
 
 
-    // The factory amps, then one per user slot. The amp of a user slot is replaced on the message thread under defsLock_; the chain builder
-    // copies a def under it and the audio thread only tries it (readSettings keeps the last settings for a block when it is taken).
+    // The factory amps, then one per user slot: what amps() shows (the editor reads it on the message thread without a lock).
     std::vector<sas::AmpDef> defs_;
+    // A user slot's amp has two copies. userPlay_ (with the slot's ampParams_) is what is PLAYED: it is replaced under defsLock_ from any thread
+    // (the message thread, or a host's thread in setStateInformation), the chain builder copies a def under it (ampDef) and the audio thread
+    // only tries it (readSettings keeps the last settings for a block when it is taken). defs_[slot] is the editor's copy: only the message
+    // thread writes it (syncUserAmpsForEditor), from userPlay_, right away when the install ran there, else on the next async update.
+    std::array<sas::AmpDef, UserAmps::kSlots> userPlay_;
+    std::atomic<unsigned> editorStale_{0};  // a bit per slot whose defs_ copy is behind userPlay_
+    void syncUserAmpsForEditor();
     mutable juce::CriticalSection defsLock_;
     int factoryAmps_ = 0;
-    sas::AmpDef ampDef(int amp) const;  // a copy, under defsLock_ (any thread but the audio thread)
+    sas::AmpDef ampDef(int amp) const;  // a copy of what plays, under defsLock_ (any thread but the audio thread)
     std::unique_ptr<UserAmps> userAmps_;
-    void installUserAmp(int slot, sas::AmpDef def, const std::map<std::string, double>& partFactors);
+    // Installs the slot's amp (any thread but the audio thread). With `generation`, only while the slot is still at it (a finished build that
+    // a restore has overtaken is dropped); false when dropped.
+    bool installUserAmp(int slot, sas::AmpDef def, const std::map<std::string, double>& partFactors, std::optional<std::uint64_t> generation = {});
     void clearUserSlot(int slot);
     void restoreUserAmps(const juce::ValueTree& tree);
 

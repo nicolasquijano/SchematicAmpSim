@@ -1,6 +1,7 @@
 #include "UserAmps.h"
 
 #include <exception>
+#include <stdexcept>
 #include <utility>
 
 #include "sas/amp_blocks.h"
@@ -85,6 +86,7 @@ void UserAmps::set(int slot, const sas::AmpRecipe& recipe) {
         s.recipe = recipe;
         s.job = recipe;
         s.done.reset();
+        s.unreadable.clear();
         s.status = {UserAmpStatus::State::Building, {}};
     }
     wake_.notify_all();
@@ -99,7 +101,86 @@ void UserAmps::clear(int slot) {
     s.job.reset();
     s.done.reset();
     s.drawings.reset();
+    s.passing.reset();
+    s.unreadable.clear();
     s.status = {};
+}
+
+std::optional<UserAmps::Passing> UserAmps::passing(int slot) const {
+    if (!validSlot(slot)) return std::nullopt;
+    const std::lock_guard<std::mutex> lock(mutex_);
+    return slots_[std::size_t(slot)].passing;
+}
+
+sas::AmpDef UserAmps::buildPassed(const Passing& passing) {
+    const sas::AmpBuildResult built = sas::buildAmp(passing.recipe, sas::embeddedBlocks());
+    if (!built.ok) throw std::runtime_error(built.error);
+    sas::AmpDef def = sas::loadBuiltAmp(built);
+    if (def.probes.size() != passing.probeFullScales.size()) throw std::runtime_error("the amp's meters are not the ones it was validated with");
+    def.outputDb = passing.outputDb;
+    for (std::size_t i = 0; i < def.probes.size(); ++i) def.probes[i].fullScale = passing.probeFullScales[i];
+    return def;
+}
+
+void UserAmps::restore(int slot, const std::optional<Passing>& passing, const std::optional<sas::AmpRecipe>& newest) {
+    if (!validSlot(slot)) return;
+    std::optional<sas::AmpDrawings> drawings;
+    if (passing) {
+        try {
+            drawings = sas::buildDrawings(passing->recipe, sas::embeddedBlocks());
+        } catch (const std::exception&) {
+            // no drawings of its own: the Circuit page gets the default amp's
+        }
+    }
+    const bool rebuild = newest && (!passing || sas::recipeToJson(*newest) != sas::recipeToJson(passing->recipe));
+    {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        Slot& s = slots_[std::size_t(slot)];
+        ++s.generation;
+        s.done.reset();
+        s.unreadable.clear();
+        s.passing = passing;
+        s.drawings = std::move(drawings);
+        s.job.reset();
+        if (rebuild) {
+            s.recipe = newest;
+            s.job = newest;
+            s.status = {UserAmpStatus::State::Building, {}};
+        } else if (passing) {
+            s.recipe = passing->recipe;
+            s.status = {UserAmpStatus::State::Ready, {}};
+        } else {
+            s.recipe.reset();
+            s.status = {};
+        }
+    }
+    if (rebuild) wake_.notify_all();
+}
+
+void UserAmps::keepUnreadable(int slot, const std::string& reason, const std::string& savedText) {
+    if (!validSlot(slot)) return;
+    const std::lock_guard<std::mutex> lock(mutex_);
+    Slot& s = slots_[std::size_t(slot)];
+    ++s.generation;
+    s.recipe.reset();
+    s.job.reset();
+    s.done.reset();
+    s.drawings.reset();
+    s.passing.reset();
+    s.unreadable = savedText;
+    s.status = {UserAmpStatus::State::Failed, {reason}};
+}
+
+std::string UserAmps::unreadableText(int slot) const {
+    if (!validSlot(slot)) return {};
+    const std::lock_guard<std::mutex> lock(mutex_);
+    return slots_[std::size_t(slot)].unreadable;
+}
+
+bool UserAmps::current(int slot, std::uint64_t generation) const {
+    if (!validSlot(slot)) return false;
+    const std::lock_guard<std::mutex> lock(mutex_);
+    return slots_[std::size_t(slot)].generation == generation;
 }
 
 std::optional<sas::AmpRecipe> UserAmps::recipe(int slot) const {
@@ -133,7 +214,10 @@ std::vector<UserAmps::Passed> UserAmps::takeFinished() {
         if (r.ok) {
             s.status = {UserAmpStatus::State::Ready, {}};
             s.drawings = std::move(r.drawings);
-            passed.push_back({i, std::move(r.def), std::move(r.partFactors)});
+            Passing p{r.recipe, r.def.outputDb, {}};
+            for (const auto& probe : r.def.probes) p.probeFullScales.push_back(probe.fullScale);
+            s.passing = std::move(p);
+            passed.push_back({i, s.generation, std::move(r.def), r.recipe.partFactors});
         } else {
             s.status = {UserAmpStatus::State::Failed, std::move(r.reasons)};
         }
@@ -183,7 +267,7 @@ void UserAmps::run() {
 
 std::optional<UserAmps::Result> UserAmps::buildAndValidate(const sas::AmpRecipe& recipe, const std::function<bool()>& stale) {
     Result r;
-    r.partFactors = recipe.partFactors;
+    r.recipe = recipe;
     try {
         const sas::AmpBuildResult built = sas::buildAmp(recipe, sas::embeddedBlocks());
         if (!built.ok) {

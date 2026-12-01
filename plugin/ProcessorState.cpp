@@ -57,17 +57,37 @@ void SasProcessor::getStateInformation(juce::MemoryBlock& dest) {
         }
         if (node.getNumChildren() > 0) state.appendChild(node, nullptr);
     }
-    // The recipes of the user slots: the project rebuilds its amps from them, with or without the library file.
+    // The user slots: the project rebuilds its amps from them, with or without the library file. A SLOT holds the last recipe that passed
+    // ("recipe") with what its validation measured ("outputDb", "fullScales"), so it plays again as soon as the project opens, and the newest
+    // recipe ("newest") when it is another one (still building, or failed). A slot this build could not read is written back as it came.
     while (state.getChildWithName("USERAMPS").isValid()) state.removeChild(state.getChildWithName("USERAMPS"), nullptr);
     {
         juce::ValueTree node("USERAMPS");
-        for (int s = 0; s < kUserSlots; ++s)
-            if (const auto recipe = userRecipe(s)) {
-                juce::ValueTree slot("SLOT");
-                slot.setProperty("n", s, nullptr);
-                slot.setProperty("recipe", juce::String(sas::recipeToJson(*recipe)), nullptr);
-                node.appendChild(slot, nullptr);
+        for (int s = 0; s < kUserSlots; ++s) {
+            if (const auto kept = userAmps_->unreadableText(s); !kept.empty()) {
+                if (const auto xml = juce::parseXML(juce::String(kept))) node.appendChild(juce::ValueTree::fromXml(*xml), nullptr);
+                continue;
             }
+            const auto passing = userAmps_->passing(s);
+            const auto newest = userRecipe(s);
+            if (!passing && !newest) continue;
+            juce::ValueTree slot("SLOT");
+            slot.setProperty("n", s, nullptr);
+            std::string passingJson;
+            if (passing) {
+                passingJson = sas::recipeToJson(passing->recipe);
+                juce::StringArray scales;
+                for (double v : passing->probeFullScales) scales.add(juce::String(v, 10));
+                slot.setProperty("recipe", juce::String(passingJson), nullptr);
+                slot.setProperty("outputDb", juce::String(passing->outputDb, 10), nullptr);
+                slot.setProperty("fullScales", scales.joinIntoString(" "), nullptr);
+            }
+            if (newest) {
+                const std::string newestJson = sas::recipeToJson(*newest);
+                if (newestJson != passingJson) slot.setProperty("newest", juce::String(newestJson), nullptr);
+            }
+            node.appendChild(slot, nullptr);
+        }
         if (node.getNumChildren() > 0) state.appendChild(node, nullptr);
     }
     while (state.getChildWithName("RACK").isValid()) state.removeChild(state.getChildWithName("RACK"), nullptr);
@@ -108,25 +128,64 @@ void SasProcessor::getStateInformation(juce::MemoryBlock& dest) {
     if (auto xml = state.createXml()) copyXmlToBinary(*xml, dest);
 }
 
-// Each slot from its recipe in the USERAMPS node; a slot that has none (or an older project, which has no node) is emptied. A recipe equal to
-// the one the slot already holds is not built again (a host may send the same state more than once).
+// Each slot from its SLOT node (see getStateInformation); a slot that has none (or an older project, which has no USERAMPS node) is emptied.
+// The last recipe that passed is built here, before setStateInformation returns, and plays at once with the measurements stored with it (no
+// validation, no message thread needed: an offline render that starts right away hears it); a different newest recipe is validated in the
+// background as setUserRecipe does. A slot the same as the one held is left alone (a host may send the same state more than once). A slot
+// that cannot be read opens empty and Failed, its text kept for the next save.
 void SasProcessor::restoreUserAmps(const juce::ValueTree& tree) {
-    std::array<std::optional<sas::AmpRecipe>, kUserSlots> recipes;
+    std::array<juce::ValueTree, kUserSlots> nodes;
     if (const auto node = tree.getChildWithName("USERAMPS"); node.isValid())
-        for (const auto slot : node) {
-            const int s = int(slot["n"]);
-            if (s < 0 || s >= kUserSlots) continue;
-            std::string error;
-            recipes[std::size_t(s)] = sas::recipeFromJson(slot["recipe"].toString().toStdString(), &error);  // unreadable: the slot opens empty
-        }
+        for (const auto slot : node)
+            if (const int s = int(slot["n"]); s >= 0 && s < kUserSlots) nodes[std::size_t(s)] = slot;
     for (int s = 0; s < kUserSlots; ++s) {
-        const auto& wanted = recipes[std::size_t(s)];
-        if (!wanted) {
+        const auto& slot = nodes[std::size_t(s)];
+        if (!slot.isValid()) {
             clearUserSlot(s);
             continue;
         }
-        const auto held = userRecipe(s);
-        if (!held || sas::recipeToJson(*held) != sas::recipeToJson(*wanted)) setUserRecipe(s, *wanted);
+        std::optional<UserAmps::Passing> passing;
+        std::optional<sas::AmpRecipe> newest;
+        std::optional<sas::AmpDef> def;
+        std::string problem;
+        auto read = [&](const char* key) -> std::optional<sas::AmpRecipe> {
+            std::string error;
+            auto r = sas::recipeFromJson(slot[key].toString().toStdString(), &error);
+            if (!r && problem.empty()) problem = "User amp " + std::to_string(s + 1) + " cannot be read: " + error;
+            return r;
+        };
+        if (slot.hasProperty("recipe")) {
+            if (auto r = read("recipe")) {
+                UserAmps::Passing p{std::move(*r), double(slot["outputDb"]), {}};
+                for (const auto& v : juce::StringArray::fromTokens(slot["fullScales"].toString(), " ", "")) p.probeFullScales.push_back(v.getDoubleValue());
+                passing = std::move(p);
+            }
+        }
+        if (slot.hasProperty("newest")) newest = read("newest");
+        if (problem.empty() && !passing && !newest) problem = "User amp " + std::to_string(s + 1) + " holds no recipe";
+        if (problem.empty() && passing) {
+            try {
+                def = UserAmps::buildPassed(*passing);
+            } catch (const std::exception& e) {
+                problem = "User amp " + std::to_string(s + 1) + " cannot be built: " + e.what();
+            }
+        }
+        if (!problem.empty()) {
+            userAmps_->keepUnreadable(s, problem, slot.toXmlString(juce::XmlElement::TextFormat().singleLine()).toStdString());
+            installUserAmp(s, UserAmps::emptySlotDef(s), {});
+            continue;
+        }
+        // The same as what the slot holds: nothing to do.
+        const auto heldPassing = userAmps_->passing(s);
+        const auto heldNewest = userRecipe(s);
+        const auto json = [](const std::optional<sas::AmpRecipe>& r) { return r ? sas::recipeToJson(*r) : std::string(); };
+        const std::string wantedNewest = json(newest ? newest : (passing ? std::optional(passing->recipe) : std::nullopt));
+        if (userAmps_->unreadableText(s).empty() && json(heldPassing ? std::optional(heldPassing->recipe) : std::nullopt) ==
+                                                         json(passing ? std::optional(passing->recipe) : std::nullopt) &&
+            json(heldNewest) == wantedNewest)
+            continue;
+        userAmps_->restore(s, passing, newest);
+        installUserAmp(s, def ? std::move(*def) : UserAmps::emptySlotDef(s), passing ? passing->recipe.partFactors : std::map<std::string, double>{});
     }
 }
 

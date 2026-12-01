@@ -6,6 +6,7 @@
 #include <set>
 #include <string>
 #include <cstdlib>
+#include <thread>
 
 #include <juce_audio_formats/juce_audio_formats.h>
 
@@ -4527,4 +4528,159 @@ TEST_CASE("an old project (no USERAMPS node) opens with every slot empty") {
     }
     CHECK(p.userAmpStatus(3).state == SasProcessor::UserAmpStatus::State::Empty);
     CHECK(p.amps()[std::size_t(p.userSlotFirst() + 3)].name == "User amp 4");
+}
+
+namespace {
+
+// The amp builder refuses a fourth gain pot: a recipe that fails at once, with a reason.
+sas::AmpRecipe fourStageUserRecipe() {
+    sas::AmpRecipe r = twoStageUserRecipe("Four stages");
+    const int version = r.blocks[1].version;
+    r.blocks.insert(r.blocks.begin() + 3, {{"G3", "gain", "normal", version}, {"G4", "gain", "normal", version}});
+    r.nextInstance = 5;
+    return r;
+}
+
+juce::MemoryBlock stateOf(SasProcessor& p) {
+    juce::MemoryBlock state;
+    p.getStateInformation(state);
+    return state;
+}
+
+std::unique_ptr<juce::XmlElement> xmlOf(const juce::MemoryBlock& state) { return juce::AudioProcessor::getXmlFromBinary(state.getData(), int(state.getSize())); }
+
+juce::XmlElement* userSlotXml(juce::XmlElement& root, int slot) {
+    if (auto* node = root.getChildByName("USERAMPS"))
+        for (auto* s : node->getChildIterator())
+            if (s->getIntAttribute("n", -1) == slot) return s;
+    return nullptr;
+}
+
+// The meters of the amp that plays (the guitar, one per probe, the speaker): tells a built amp from the empty slot's after a few blocks.
+int metersPlaying(SasProcessor& p) {
+    run(p, 4);
+    return p.meterCount();
+}
+
+}  // namespace
+
+TEST_CASE("a project opens with its user amps already playing, on the message thread or off it") {
+    JuceInit init;
+    SasProcessor p;
+    p.prepareToPlay(48000.0, 512);
+    const sas::AmpRecipe recipe = twoStageUserRecipe("Plays at once");
+    p.setUserRecipe(2, recipe);
+    REQUIRE(waitForUserAmp(p, 2) == SasProcessor::UserAmpStatus::State::Ready);
+    const int amp = p.userSlotFirst() + 2;
+    setParam(p, ids::amp, float(amp));
+    REQUIRE(playUntilRunning(p, amp));
+    const int built = metersPlaying(p);
+    CHECK(built == int(p.amps()[std::size_t(amp)].probes.size()) + 2);
+    REQUIRE(built != int(UserAmps::emptySlotDef(2).probes.size()) + 2);  // so the meters tell the two amps apart
+    const juce::MemoryBlock state = stateOf(p);
+
+    // No takeFinishedUserAmps (no message loop at all): the slot's own amp plays straight after setStateInformation.
+    SasProcessor q;
+    q.prepareToPlay(48000.0, 512);
+    q.setStateInformation(state.getData(), int(state.getSize()));
+    CHECK(q.userAmpStatus(2).state == SasProcessor::UserAmpStatus::State::Ready);
+    CHECK(q.amps()[std::size_t(amp)].id == recipe.id);
+    REQUIRE(playUntilRunning(q, amp));
+    CHECK(metersPlaying(q) == built);
+    CHECK(finiteAndAudible(run(q, 40)));
+
+    // A host that restores the state on another thread: the slot plays at once; the editor's copy (amps()) follows on the message thread.
+    SasProcessor r;
+    r.prepareToPlay(48000.0, 512);
+    std::thread host([&] { r.setStateInformation(state.getData(), int(state.getSize())); });
+    host.join();
+    CHECK(r.userAmpStatus(2).state == SasProcessor::UserAmpStatus::State::Ready);
+    REQUIRE(playUntilRunning(r, amp));
+    CHECK(metersPlaying(r) == built);
+    CHECK(r.amps()[std::size_t(amp)].id == "user_slot_3");  // not touched off the message thread
+    r.takeFinishedUserAmps();  // what the async update does
+    CHECK(r.amps()[std::size_t(amp)].id == recipe.id);
+}
+
+TEST_CASE("a user amp whose newest recipe failed reopens playing the last one that passed") {
+    JuceInit init;
+    SasProcessor p;
+    p.prepareToPlay(48000.0, 512);
+    const sas::AmpRecipe good = twoStageUserRecipe("Last good");
+    sas::AmpRecipe bad = fourStageUserRecipe();
+    bad.id = good.id;  // the same amp, edited
+    p.setUserRecipe(1, good);
+    REQUIRE(waitForUserAmp(p, 1) == SasProcessor::UserAmpStatus::State::Ready);
+    p.setUserRecipe(1, bad);
+    REQUIRE(waitForUserAmp(p, 1) == SasProcessor::UserAmpStatus::State::Failed);
+    CHECK_FALSE(p.userAmpStatus(1).reasons.empty());
+    const int amp = p.userSlotFirst() + 1;
+    CHECK(p.amps()[std::size_t(amp)].name == "Last good");
+    setParam(p, ids::amp, float(amp));
+    REQUIRE(playUntilRunning(p, amp));
+    const int built = metersPlaying(p);
+    const juce::MemoryBlock state = stateOf(p);
+
+    SasProcessor q;
+    q.prepareToPlay(48000.0, 512);
+    q.setStateInformation(state.getData(), int(state.getSize()));
+    CHECK(q.amps()[std::size_t(amp)].name == "Last good");  // plays at once
+    REQUIRE(q.userRecipe(1).has_value());
+    CHECK(sas::recipeToJson(*q.userRecipe(1)) == sas::recipeToJson(bad));  // the newest recipe is the one the player is working on
+    REQUIRE(playUntilRunning(q, amp));
+    CHECK(metersPlaying(q) == built);
+    REQUIRE(waitForUserAmp(q, 1) == SasProcessor::UserAmpStatus::State::Failed);
+    CHECK(q.userAmpStatus(1).reasons == p.userAmpStatus(1).reasons);
+    CHECK(q.amps()[std::size_t(amp)].name == "Last good");
+    CHECK(metersPlaying(q) == built);
+    CHECK(finiteAndAudible(run(q, 40)));
+    // Saved again, it still holds both.
+    const auto xml = xmlOf(stateOf(q));
+    REQUIRE(xml != nullptr);
+    const auto* slot = userSlotXml(*xml, 1);
+    REQUIRE(slot != nullptr);
+    CHECK(slot->getStringAttribute("recipe").toStdString() == sas::recipeToJson(good));
+    CHECK(slot->getStringAttribute("newest").toStdString() == sas::recipeToJson(bad));
+}
+
+TEST_CASE("a user slot the project cannot read opens empty and failed, and saving keeps its text") {
+    JuceInit init;
+    SasProcessor p;
+    p.setUserRecipe(4, twoStageUserRecipe("Readable"));
+    REQUIRE(waitForUserAmp(p, 4) == SasProcessor::UserAmpStatus::State::Ready);
+    auto xml = xmlOf(stateOf(p));
+    REQUIRE(xml != nullptr);
+    auto* slot = userSlotXml(*xml, 4);
+    REQUIRE(slot != nullptr);
+    const juce::String broken = slot->getStringAttribute("recipe").replace("\"format\"", "\"formaat\"");  // a key it needs is missing
+    REQUIRE(broken != slot->getStringAttribute("recipe"));
+    slot->setAttribute("recipe", broken);
+    juce::MemoryBlock state;
+    juce::AudioProcessor::copyXmlToBinary(*xml, state);
+
+    SasProcessor q;
+    q.setStateInformation(state.getData(), int(state.getSize()));
+    const auto status = q.userAmpStatus(4);
+    CHECK(status.state == SasProcessor::UserAmpStatus::State::Failed);
+    REQUIRE(status.reasons.size() == 1);
+    CHECK(status.reasons[0].find("User amp 5 cannot be read") != std::string::npos);
+    CHECK_FALSE(q.userRecipe(4).has_value());
+    CHECK(q.amps()[std::size_t(q.userSlotFirst() + 4)].name == "User amp 5");  // plays the empty slot's amp
+    // Saving the project again writes the slot back as it came, so the player's amp is not lost.
+    for (int round = 0; round < 2; ++round) {
+        const auto again = xmlOf(stateOf(q));
+        REQUIRE(again != nullptr);
+        const auto* kept = userSlotXml(*again, 4);
+        REQUIRE(kept != nullptr);
+        CHECK(kept->getStringAttribute("recipe") == broken);
+        juce::MemoryBlock next;
+        juce::AudioProcessor::copyXmlToBinary(*again, next);
+        q.setStateInformation(next.getData(), int(next.getSize()));
+        CHECK(q.userAmpStatus(4).state == SasProcessor::UserAmpStatus::State::Failed);
+    }
+    // A new recipe in the slot replaces it.
+    q.setUserRecipe(4, twoStageUserRecipe("New"));
+    REQUIRE(waitForUserAmp(q, 4) == SasProcessor::UserAmpStatus::State::Ready);
+    const auto replaced = xmlOf(stateOf(q));
+    CHECK(userSlotXml(*replaced, 4)->getStringAttribute("recipe") != broken);
 }

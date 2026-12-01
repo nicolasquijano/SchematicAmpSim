@@ -334,7 +334,7 @@ SasProcessor::AmpParams SasProcessor::makeAmpParams(const sas::AmpDef& def, int 
 
 sas::AmpDef SasProcessor::ampDef(int amp) const {
     const juce::ScopedLock lock(defsLock_);
-    return defs_[std::size_t(amp)];
+    return isUserAmp(amp) ? userPlay_[std::size_t(amp - userSlotFirst())] : defs_[std::size_t(amp)];
 }
 
 // ------------------------------------------------------------------ user slots
@@ -342,21 +342,36 @@ sas::AmpDef SasProcessor::ampDef(int amp) const {
 void SasProcessor::setUserRecipe(int slot, const sas::AmpRecipe& r) { userAmps_->set(slot, r); }
 
 void SasProcessor::takeFinishedUserAmps() {
-    for (auto& passed : userAmps_->takeFinished()) installUserAmp(passed.slot, std::move(passed.def), passed.partFactors);
+    for (auto& passed : userAmps_->takeFinished()) installUserAmp(passed.slot, std::move(passed.def), passed.partFactors, passed.generation);
+    syncUserAmpsForEditor();
 }
 
-void SasProcessor::installUserAmp(int slot, sas::AmpDef def, const std::map<std::string, double>& partFactors) {
-    if (slot < 0 || slot >= kUserSlots) return;
+bool SasProcessor::installUserAmp(int slot, sas::AmpDef def, const std::map<std::string, double>& partFactors, std::optional<std::uint64_t> generation) {
+    if (slot < 0 || slot >= kUserSlots) return false;
     const std::size_t amp = std::size_t(userSlotFirst() + slot);
     AmpParams first = makeAmpParams(def, 0), second = makeAmpParams(def, 1);
     {
         const juce::ScopedLock lock(defsLock_);
-        defs_[amp] = std::move(def);
+        if (generation && !userAmps_->current(slot, *generation)) return false;
+        userPlay_[std::size_t(slot)] = std::move(def);
         ampParams_[0][amp] = std::move(first);
         ampParams_[1][amp] = std::move(second);
+        setPartFactors(int(amp), partFactors);
+        partsRev_[amp].fetch_add(1);  // a new key, so the slot's circuits are built again from the new def
     }
-    setPartFactors(int(amp), partFactors);
-    partsRev_[amp].fetch_add(1);  // a new key, so the slot's circuits are built again from the new def
+    editorStale_.fetch_or(1u << unsigned(slot));
+    if (juce::MessageManager::existsAndIsCurrentThread()) syncUserAmpsForEditor();
+    else triggerAsyncUpdate();
+    return true;
+}
+
+void SasProcessor::syncUserAmpsForEditor() {
+    const unsigned stale = editorStale_.exchange(0u);
+    for (int s = 0; s < kUserSlots; ++s)
+        if (stale & (1u << unsigned(s))) {
+            const juce::ScopedLock lock(defsLock_);
+            defs_[std::size_t(userSlotFirst() + s)] = userPlay_[std::size_t(s)];
+        }
 }
 
 void SasProcessor::clearUserSlot(int slot) {
@@ -378,7 +393,10 @@ SasProcessor::SasProcessor()
             }())) {
     for (const auto& id : sas::embeddedAmpIds(true)) defs_.push_back(sas::loadEmbeddedAmp(id));
     factoryAmps_ = int(defs_.size());
-    for (int s = 0; s < kUserSlots; ++s) defs_.push_back(UserAmps::emptySlotDef(s));
+    for (int s = 0; s < kUserSlots; ++s) {
+        userPlay_[std::size_t(s)] = UserAmps::emptySlotDef(s);
+        defs_.push_back(userPlay_[std::size_t(s)]);
+    }
     // The chain key (makeKey) and partsRev_ hold up to kMaxAmps amps: past that the key would name another amp.
     if (defs_.size() > std::size_t(kMaxAmps)) throw std::runtime_error("more amps than the chain key can name: raise kAmpBits");
     parts_.resize(defs_.size());
@@ -533,11 +551,11 @@ void SasProcessor::prepareToPlay(double sampleRate, int samplesPerBlock) {
 
 sas::ChainSettings SasProcessor::readSettings(bool irAvailable, int instance) {
     auto& s = instance == 0 ? settings_ : settingsB_;
-    // The message thread is putting another amp into a user slot: keep the last settings for this block rather than wait.
+    // Another amp is being put into a user slot: keep the last settings for this block rather than wait.
     const juce::ScopedTryLock defsLock(defsLock_);
     if (!defsLock.isLocked()) return s;
     const int ampIndex = amps_[instance].activeAmp.load();
-    const auto& def = defs_[std::size_t(ampIndex)];
+    const auto& def = isUserAmp(ampIndex) ? userPlay_[std::size_t(ampIndex - userSlotFirst())] : defs_[std::size_t(ampIndex)];
     const auto& ap = ampParams_[std::size_t(instance)][std::size_t(ampIndex)];
     s.knobs.resize(def.preamp.knobs.size());
     for (std::size_t i = 0; i < s.knobs.size(); ++i)

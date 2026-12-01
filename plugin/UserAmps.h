@@ -4,8 +4,8 @@
 //
 // A recipe set in a slot is built and validated on the service's own thread (validateAmp takes about a second and cannot be stopped). A
 // newer recipe for the same slot, or emptying the slot, supersedes a build still in flight: its result is thrown away when it finishes.
-// Finished builds wait in the service until the message thread takes them (takeFinished), so the amp of a slot is only ever replaced on the
-// message thread, where the editor reads the amps.
+// Finished builds wait in the service until the message thread takes them (takeFinished). A project restores each slot's last passing
+// recipe with its stored measurements (restore + buildPassed), so it plays at once without a second validation.
 
 #include <array>
 #include <condition_variable>
@@ -43,9 +43,9 @@ public:
     // and name "User amp <n>" (n from 1).
     static sas::AmpDef emptySlotDef(int slot);
 
-    // Message thread.
+    // Any thread (the processor calls them from the message thread, and from setStateInformation).
     void set(int slot, const sas::AmpRecipe& recipe);  // Building
-    void clear(int slot);                              // Empty
+    void clear(int slot);                              // Empty (and forgets the last recipe that passed)
     std::optional<sas::AmpRecipe> recipe(int slot) const;  // the newest recipe set in the slot
     UserAmpStatus status(int slot) const;
     // The Circuit page's drawings of the amp the slot plays (the default amp's while it has none of its own).
@@ -54,11 +54,32 @@ public:
     // A build that passed and is still the newest of its slot: the amp to put in the slot, and the component edits of its recipe.
     struct Passed {
         int slot = 0;
+        std::uint64_t generation = 0;  // install it only while current(slot, generation): a restore may have come since
         sas::AmpDef def;
         std::map<std::string, double> partFactors;
     };
     // Message thread: the slots whose build finished become Ready or Failed; returns the amps that passed.
     std::vector<Passed> takeFinished();
+    bool current(int slot, std::uint64_t generation) const;
+
+    // The last recipe of a slot that passed, with what its validation measured: what a project keeps so that it plays that amp again at once
+    // when it is opened, without a second of validation per slot (and whatever the newest recipe did).
+    struct Passing {
+        sas::AmpRecipe recipe;
+        double outputDb = 0.0;
+        std::vector<double> probeFullScales;
+    };
+    std::optional<Passing> passing(int slot) const;
+    // The amp of a recipe that passed before: built (fast) and given the stored measurements, not validated again. Throws std::runtime_error
+    // when the recipe cannot be built or its meters are not the stored ones.
+    static sas::AmpDef buildPassed(const Passing& passing);
+    // A slot as a project left it (any thread): `passing` is what the slot plays (the caller installs buildPassed's amp), Ready; a `newest`
+    // recipe that differs from it is built and validated in the background (Building, then Ready or Failed). Neither: Empty.
+    void restore(int slot, const std::optional<Passing>& passing, const std::optional<sas::AmpRecipe>& newest);
+    // A slot a project holds but this build cannot read (corrupt text, a block it does not have): Failed with `reason`, and the saved text
+    // kept as it was, so saving the project again does not lose it. set / clear / restore forget it.
+    void keepUnreadable(int slot, const std::string& reason, const std::string& savedText);
+    std::string unreadableText(int slot) const;  // empty unless the slot is unreadable
 
 private:
     struct Result {
@@ -66,13 +87,15 @@ private:
         std::vector<std::string> reasons;
         sas::AmpDef def;
         sas::AmpDrawings drawings;
-        std::map<std::string, double> partFactors;
+        sas::AmpRecipe recipe;
     };
     struct Slot {
         std::optional<sas::AmpRecipe> recipe;
         UserAmpStatus status;
         std::optional<sas::AmpDrawings> drawings;  // of the last build that passed
-        std::uint64_t generation = 0;               // bumped by every set / clear: a result of an older generation is stale
+        std::optional<Passing> passing;             // the last recipe that passed
+        std::string unreadable;                     // the saved text of a slot that could not be read
+        std::uint64_t generation = 0;               // bumped by every set / clear / restore: a result of an older generation is stale
         std::optional<sas::AmpRecipe> job;          // waiting for the service
         std::optional<Result> done;                 // finished, waiting for takeFinished
     };
