@@ -1,0 +1,50 @@
+#pragma once
+// Amp recipes as .sasamp files (pretty-printed JSON, "format": 1) and the folder that holds the player's amps.
+
+#include <filesystem>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "sas/amp_blocks.h"
+#include "sas/amp_builder.h"
+
+namespace sas {
+
+// Deterministic: the same recipe gives byte-identical text (fixed key order, part factors sorted by name).
+std::string recipeToJson(const AmpRecipe& recipe);
+
+// Never throws. nullopt + a plain-English message for corrupt JSON, a missing or wrong-typed key, a format other than 1, or a block that
+// `catalogue` does not have. Unknown extra keys are ignored.
+std::optional<AmpRecipe> recipeFromJson(const std::string& text, std::string* error, const BlockCatalogue& catalogue = embeddedBlocks());
+
+// A random UUID v4, lowercase hex with dashes.
+std::string newAmpId();
+
+struct LibraryEntry {
+    std::string id, name;
+    std::filesystem::path path;
+};
+
+class AmpLibrary {
+public:
+    explicit AmpLibrary(std::filesystem::path folder);  // the folder is created on the first save
+
+    // Sorted by name then id; files that fail to parse (or name an unavailable block) are left out.
+    std::vector<LibraryEntry> list() const;
+
+    enum class SaveResult { Saved, NameTaken, WriteFailed };
+    // Same id: overwrites that id's file (keeping its file name). Same name, other id: NameTaken, unless replaceSameName (then that file's
+    // content is replaced, keeping its file name). Otherwise a new file named after the amp.
+    SaveResult save(const AmpRecipe& recipe, bool replaceSameName);
+
+    std::optional<AmpRecipe> load(const std::string& id, std::string* error) const;
+
+    // $SAS_LIBRARY_DIR if set, else Documents/Schematic Amp Sim/Amps.
+    static std::filesystem::path defaultFolder();
+
+private:
+    std::filesystem::path folder_;
+};
+
+}  // namespace sas

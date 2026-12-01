@@ -87,6 +87,7 @@ add_library(sas_engine STATIC
   src/amp_def.cpp
   src/amp_blocks.cpp
   src/amp_builder.cpp
+  src/amp_library.cpp
   src/amp_validate.cpp
   src/preamp.cpp
   src/vibrato.cpp
@@ -115,4 +116,7 @@ target_compile_features(sas_engine PUBLIC cxx_std_20)
 # No /fp:fast: parity with the Rust reference needs strict IEEE behaviour.
 if(MSVC)
   target_compile_options(sas_engine PRIVATE /W4 /fp:precise)
+endif()
+if(WIN32)
+  target_link_libraries(sas_engine PRIVATE shell32 ole32)  # amp_library.cpp: the Documents known folder
 endif()
