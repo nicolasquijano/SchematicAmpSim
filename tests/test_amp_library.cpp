@@ -259,7 +259,9 @@ TEST_CASE("a failed save leaves the existing file untouched and no temp file sta
     for (const auto& e : fs::directory_iterator(dir.path)) CHECK(e.path().extension() == ".sasamp");
 
     // Block the temp file's path with a directory: the temp write fails, the old file must survive.
-    fs::create_directory(fs::path(file.string() + ".tmp"));
+    fs::path blocker = file;
+    blocker += ".tmp";
+    fs::create_directory(blocker);
     AmpRecipe changed = a;
     changed.colour = "#010203";
     std::string error;
@@ -267,7 +269,7 @@ TEST_CASE("a failed save leaves the existing file untouched and no temp file sta
     CHECK_FALSE(error.empty());
     CHECK(readFile(file) == before);
     CHECK(lib.load(a.id, nullptr)->colour == "#c08040");
-    fs::remove(fs::path(file.string() + ".tmp"));
+    fs::remove(blocker);
 
     // Once unblocked the save works and leaves no temp file.
     CHECK(lib.save(changed, false) == AmpLibrary::SaveResult::Saved);
@@ -291,4 +293,30 @@ TEST_CASE("a recipe with a non-finite part factor is refused and nothing is writ
         CHECK_FALSE(fs::exists(dir.path / "Amps"));
     }
     CHECK(recipeIsSavable(realRecipe(), nullptr));
+}
+
+TEST_CASE("amps with names outside the ANSI code page save, list, load, overwrite and rename") {
+    TempDir dir;
+    AmpLibrary lib(dir.path);
+    const std::string kana = "\xE3\x82\xB2\xE3\x82\xA4\xE3\x83\xB3 \xE3\x82\xA2\xE3\x83\xB3\xE3\x83\x97";  // Japanese
+    const std::string accents = "Gain Espa\xC3\xB1ol \xC3\xB1 \xF0\x9F\x8E\xB8";                            // accents and an emoji
+    const AmpRecipe a = simple("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", kana);
+    const AmpRecipe b = simple("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", accents);
+    REQUIRE(lib.save(a, false) == AmpLibrary::SaveResult::Saved);
+    REQUIRE(lib.save(b, false) == AmpLibrary::SaveResult::Saved);
+    CHECK(lib.list().size() == 2);
+    CHECK(lib.load(a.id, nullptr)->name == kana);
+    CHECK(lib.load(b.id, nullptr)->name == accents);
+
+    AmpRecipe a2 = a;
+    a2.colour = "#010203";
+    REQUIRE(lib.save(a2, false) == AmpLibrary::SaveResult::Saved);  // overwrite of the same id
+    CHECK(lib.load(a.id, nullptr)->colour == "#010203");
+    AmpRecipe renamed = a2;
+    renamed.name = kana + " 2";
+    REQUIRE(lib.save(renamed, false) == AmpLibrary::SaveResult::Saved);
+    CHECK(lib.list().size() == 2);
+    CHECK(lib.load(a.id, nullptr)->name == renamed.name);
+    CHECK(lib.save(simple("cccccccc-cccc-4ccc-8ccc-cccccccccccc", accents), false) == AmpLibrary::SaveResult::NameTaken);
+    for (const auto& e : fs::directory_iterator(dir.path)) CHECK(e.path().extension() == ".sasamp");
 }

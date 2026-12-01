@@ -299,7 +299,8 @@ AmpLibrary::SaveResult AmpLibrary::save(const AmpRecipe& recipe, bool replaceSam
         }
     }
 
-    const fs::path temp = fs::path(target.string() + ".tmp");
+    fs::path temp = target;
+    temp += ".tmp";
     const auto failWrite = [&](const std::string& why) {
         std::error_code ignore;
         fs::remove(temp, ignore);
