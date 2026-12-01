@@ -356,19 +356,32 @@ TEST_CASE("every first-catalogue variant alone converges") {
             REQUIRE(result.ok);
             const AmpDef def = loadBuiltAmp(result);
 
-            FullAmp amp(def, 48000.0);
-            std::vector<double> knobs;
-            for (const auto& k : def.preamp.knobs) knobs.push_back(k.def);
-            amp.setKnobs(knobs, def.power.presenceDefault);
-            double peak = 0.0;
-            bool finite = true;
-            for (int i = 0; i < 24000; ++i) {
-                const double out = amp.process(0.1 * std::sin(2.0 * 3.14159265358979 * 220.0 * i / 48000.0));
-                finite = finite && std::isfinite(out);
-                if (i >= 12000) peak = std::max(peak, std::abs(out));
-            }
-            REQUIRE(amp.newtonFailures() == 0);
-            REQUIRE(finite);
-            REQUIRE(peak > 0.0);
+            // 0.5 s at 48 kHz; the amplitude of the output's 220 Hz component over the last 0.25 s (55 whole cycles: one exact DFT bin).
+            auto run = [&](double volts) {
+                FullAmp amp(def, 48000.0);
+                std::vector<double> knobs;
+                for (const auto& k : def.preamp.knobs) knobs.push_back(k.def);
+                amp.setKnobs(knobs, def.power.presenceDefault);
+                const double w = 2.0 * 3.14159265358979 * 220.0 / 48000.0;
+                double re = 0.0, im = 0.0;
+                bool finite = true;
+                for (int i = 0; i < 24000; ++i) {
+                    const double out = amp.process(volts * std::sin(w * i));
+                    finite = finite && std::isfinite(out);
+                    if (i >= 12000) {
+                        re += out * std::cos(w * i);
+                        im += out * std::sin(w * i);
+                    }
+                }
+                REQUIRE(amp.newtonFailures() == 0);
+                REQUIRE(finite);
+                return 2.0 * std::sqrt(re * re + im * im) / 12000.0;
+            };
+            // The signal must get through: the 220 Hz component with the 0.1 V sine at least 20 dB (x10) above the same run with no input
+            // (the supply's mains ripple and the settling reach the output without any signal). A fixed floor too, for a silent run of exactly 0.
+            const double silent = run(0.0), sine = run(0.1);
+            INFO("220 Hz: silent " << silent << " V, sine " << sine << " V");
+            REQUIRE(sine > 10.0 * silent);
+            REQUIRE(sine > 1e-3);
         }
 }
