@@ -262,6 +262,43 @@ TEST_CASE("a fourth gain pot is refused") {
     CHECK(missing.error.find("3") != std::string::npos);
 }
 
+TEST_CASE("a fragment node without its $ is refused") {
+    BlockCatalogue cat = stubCatalogue();
+    // The plate node `p` lacks its `$`: used twice, both plates would be one node.
+    cat.add(variant("gain", "leaky", {}, 1.0,
+                    "T $V in p $k 12AX7\n"
+                    "R $RP x p 100k\n"
+                    "R $RK $k 0 2.7k\n"
+                    "C $CC p out 0.022u\n"
+                    "R $RL out 0 1M\n",
+                    ""));
+    AmpRecipe r = twoStageRecipe();
+    r.blocks[1].variant = "leaky";
+    r.blocks[2].variant = "leaky";
+    for (bool monolithic : {false, true}) {
+        const AmpBuildResult result = buildAmp(r, cat, monolithic);
+        INFO(result.error);
+        CHECK_FALSE(result.ok);
+        CHECK(result.error.find("G1") != std::string::npos);
+        CHECK(result.error.find("'p'") != std::string::npos);
+        CHECK(result.error.find("T $V in p $k 12AX7") != std::string::npos);
+    }
+
+    // The power section may share only the listed literal nodes: an unknown one is refused too.
+    BlockCatalogue cat2 = stubCatalogue();
+    BlockVariantDef pi = *cat2.find("pi", "longtail", 1);
+    pi.version = 2;
+    pi.fragment += "R $RX $f2 stray 1M\n";
+    cat2.add(pi);
+    AmpRecipe r2 = twoStageRecipe();
+    r2.blocks[5].version = 2;
+    const AmpBuildResult bad = buildAmp(r2, cat2);
+    INFO(bad.error);
+    CHECK_FALSE(bad.ok);
+    CHECK(bad.error.find("PI1") != std::string::npos);
+    CHECK(bad.error.find("'stray'") != std::string::npos);
+}
+
 TEST_CASE("inserting a stage keeps the other names") {
     const BlockCatalogue cat = stubCatalogue();
     AmpRecipe r = twoStageRecipe();

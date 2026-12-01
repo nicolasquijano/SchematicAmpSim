@@ -119,6 +119,50 @@ std::string renamePorts(const std::string& text, const std::map<std::string, std
     return out;
 }
 
+// The node tokens of a netlist line (by element letter), or none for directives and coupling lines.
+std::vector<std::size_t> nodePositions(const std::vector<std::string>& t) {
+    if (t.empty() || t[0].size() != 1) return {};
+    switch (t[0][0]) {
+        case 'R': case 'C': case 'D': return {2, 3};
+        case 'T': case 'Q': case 'N': case 'G': return {2, 3, 4};
+        case 'P': case 'O': case 'U': case 'A': return {2, 3, 4, 5};
+        case 'V': case 'S': case 'I': return {2};
+        case 'W': return {1, 2};
+        default: return {};
+    }
+}
+
+// Literal names the pi and power blocks may share (the power section is one netlist): the transformer's feedback tap, the inverter's
+// second output, the HT node, and the supply sources.
+const std::set<std::string> kPowerSharedNodes{"a", "bk", "db"};
+const std::set<std::string> kPowerSharedParts{"VHT", "VBIAS"};
+
+// Every part and node of a fragment (or input load) must carry the block's `$` prefix, be one of its ports, ground or the rail;
+// a pi / power block may also use the shared names above. A forgotten `$` would silently join two blocks' nodes.
+void checkNames(const std::string& text, const Block& b, const char* what) {
+    const std::string prefix = b.inst->instance + "_";
+    const bool powerSection = isPowerKind(b.def->kind);
+    for (const auto& line : lines(text)) {
+        if (isComment(line)) continue;
+        const auto t = tokens(prefixFragment(line, prefix));
+        auto own = [&](const std::string& s) { return s.rfind(prefix, 0) == 0; };
+        auto fail = [&](const std::string& kind, const std::string& name) {
+            throw BuildError("block " + b.name + ": " + what + " line '" + line.substr(line.find_first_not_of(" \t")) + "': " + kind + " '" + name +
+                             "' has no $ placeholder (only the ports '" + b.def->in + "' / '" + b.def->out + "', '0' and 'x' are written as they are" +
+                             (powerSection ? ", and in the power section a, bk, db, VHT, VBIAS)" : ")"));
+        };
+        const bool element = t[0] == ".xfmr" || (t[0].size() == 1 && t[0] != "W" && t[0] != "K" && std::isupper(static_cast<unsigned char>(t[0][0])));
+        if (element && t.size() >= 2 && !own(t[1]) && !(powerSection && kPowerSharedParts.count(t[1]))) fail("part", t[1]);
+        for (std::size_t i : nodePositions(t)) {
+            if (i >= t.size()) break;
+            const std::string& n = t[i];
+            if (own(n) || n == b.def->in || n == b.def->out || n == "0" || n == "gnd" || n == "x") continue;
+            if (powerSection && kPowerSharedNodes.count(n)) continue;
+            fail("node", n);
+        }
+    }
+}
+
 // Gives every block its in / out nodes (block n's out is block n+1's in) and its renamed fragment.
 void joinBlocks(std::vector<Block>& pre, std::vector<Block>& power) {
     auto junction = [](const Block& b) { return b.inst->instance + "_" + b.def->in; };
@@ -132,6 +176,8 @@ void joinBlocks(std::vector<Block>& pre, std::vector<Block>& power) {
     }
     for (auto* list : {&pre, &power})
         for (auto& b : *list) {
+            checkNames(b.def->fragment, b, "fragment");
+            checkNames(b.def->inputLoad, b, "input load");
             const std::map<std::string, std::string> ports{{b.def->in, b.inNode}, {b.def->out, b.outNode}};
             b.body = renamePorts(prefixFragment(b.def->fragment, b.inst->instance + "_"), ports, &b);
         }
