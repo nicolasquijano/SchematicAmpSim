@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <complex>
+#include <cstdint>
 #include <random>
 #include <set>
 #include <stdexcept>
@@ -602,5 +604,121 @@ TEST_CASE("sampled block combinations build and converge or are refused with a r
         CHECK(names.count("bass") == 1);
         CHECK(names.count("middle") == 0);
         CHECK_THROWS(def.knobIndex("middle"));
+    }
+}
+
+namespace {
+
+constexpr double kSplitFs = 96000.0, kSplitPi = 3.14159265358979323846;
+
+void splitFft(std::vector<std::complex<double>>& a) {
+    const std::size_t n = a.size();
+    for (std::size_t i = 1, j = 0; i < n; ++i) {
+        std::size_t bit = n >> 1;
+        for (; j & bit; bit >>= 1) j ^= bit;
+        j ^= bit;
+        if (i < j) std::swap(a[i], a[j]);
+    }
+    for (std::size_t len = 2; len <= n; len <<= 1) {
+        const double ang = -2.0 * kSplitPi / double(len);
+        const std::complex<double> wl(std::cos(ang), std::sin(ang));
+        for (std::size_t i = 0; i < n; i += len) {
+            std::complex<double> w(1);
+            for (std::size_t j = 0; j < len / 2; ++j) {
+                const auto u = a[i + j], v = a[i + j + len / 2] * w;
+                a[i + j] = u + v;
+                a[i + j + len / 2] = u - v;
+                w *= wl;
+            }
+        }
+    }
+}
+
+// Third-octave band levels (dB), 63 Hz to 8 kHz, of the last 2^16 samples.
+std::vector<double> thirdOctaveBands(const std::vector<double>& x) {
+    const std::size_t n = 1 << 16;
+    std::vector<std::complex<double>> a(n);
+    for (std::size_t i = 0; i < n; ++i) a[i] = x[x.size() - n + i] * (0.5 - 0.5 * std::cos(2 * kSplitPi * double(i) / double(n)));
+    splitFft(a);
+    std::vector<double> out;
+    for (int k = 0; 63.0 * std::pow(2.0, k / 3.0) < 9000.0; ++k) {
+        const double fc = 63.0 * std::pow(2.0, k / 3.0), lo = fc / std::pow(2.0, 1.0 / 6.0), hi = fc * std::pow(2.0, 1.0 / 6.0);
+        double e = 0;
+        for (std::size_t i = 1; i < n / 2; ++i) {
+            const double f = double(i) * kSplitFs / double(n);
+            if (f >= lo && f < hi) e += std::norm(a[i]);
+        }
+        out.push_back(10.0 * std::log10(e + 1e-30));
+    }
+    return out;
+}
+
+double splitRmsDb(const std::vector<double>& x, std::size_t from) {
+    double e = 0;
+    for (std::size_t i = from; i < x.size(); ++i) e += x[i] * x[i];
+    return 10.0 * std::log10(e / double(x.size() - from) + 1e-30);
+}
+
+// split_check's guitar-like input (three sines and a little deterministic noise) through the amp (Normal mode: full circuits, tables, 96 kHz).
+std::vector<double> guitarThrough(const AmpDef& def, double peak, double gainKnob) {
+    FullAmp amp(def, kSplitFs, false, true);
+    std::vector<double> knobs;
+    for (const auto& k : def.preamp.knobs) knobs.push_back(k.def);
+    if (gainKnob >= 0.0)
+        for (std::size_t i = 0; i < knobs.size(); ++i)
+            if (def.preamp.knobs[i].name == "volume" || def.preamp.knobs[i].name == "volume2" || def.preamp.knobs[i].name == "clean_gain") knobs[i] = gainKnob;
+    amp.setKnobs(knobs, def.power.presenceDefault);
+    const std::size_t n = std::size_t(kSplitFs * 1.5);
+    std::vector<double> out(n);
+    std::uint64_t st = 0x123456789abcdef0ull;
+    for (std::size_t i = 0; i < n; ++i) {
+        st = st * 6364136223846793005ull + 1442695040888963407ull;
+        const double noise = double(st >> 11) / double(1ull << 53) - 0.5, t = double(i) / kSplitFs;
+        const double vin = peak * (0.6 * std::sin(2 * kSplitPi * 110.0 * t) + 0.3 * std::sin(2 * kSplitPi * 330.7 * t + 0.4) +
+                                   0.1 * std::sin(2 * kSplitPi * 1234.5 * t) + 0.02 * noise);
+        out[i] = amp.process(vin);
+    }
+    CHECK(amp.newtonFailures() == 0);
+    return out;
+}
+
+}  // namespace
+
+// The recipes have no gain/diodes and no follower/cf on purpose: the diodes block's load.net holds only its linear part, so a split build
+// differs from the one-netlist build while the diodes clip (known and accepted).
+TEST_CASE("a built amp split in stages matches its one-netlist version", "[slow]") {
+    const BlockCatalogue& cat = embeddedBlocks();
+    using Blocks = std::vector<std::pair<std::string, std::string>>;
+    const std::vector<std::pair<std::string, Blocks>> recipes{
+        {"3 gain stages",
+         {{"input", "high"}, {"gain", "normal"}, {"gain", "hot"}, {"gain", "normal"}, {"stack", "marshall"}, {"master", "volume"}, {"pi", "longtail"}, {"power", "el34x4"}}},
+        // The brief asked for five gain stages, but the builder takes at most three gain pots (and every gain variant has one), so the
+        // second recipe is another three-stage mix with the other stack.
+        {"3 gain stages, fender",
+         {{"input", "high"}, {"gain", "cold"}, {"gain", "hot"}, {"gain", "normal"}, {"stack", "fender"}, {"master", "volume"}, {"pi", "longtail"},
+          {"power", "el34x4"}}},
+        {"1 gain stage", {{"input", "high"}, {"gain", "normal"}, {"stack", "marshall"}, {"master", "volume"}, {"pi", "longtail"}, {"power", "el34x4"}}},
+    };
+    for (const auto& [name, blocks] : recipes) {
+        const AmpRecipe recipe = recipeOf(cat, name, blocks);
+        const AmpBuildResult split = buildAmp(recipe, cat), full = buildAmp(recipe, cat, true);
+        INFO(name << ": " << split.error << full.error);
+        REQUIRE(split.ok);
+        REQUIRE(full.ok);
+        const AmpDef splitDef = loadBuiltAmp(split), fullDef = loadBuiltAmp(full);
+        CHECK(splitDef.preamp.stages.size() == std::size_t(std::count_if(blocks.begin(), blocks.end(), [](const auto& b) { return b.first == "gain"; })));
+        for (double gain : {-1.0, 0.8})  // the amp's default knobs, then every gain pot at 0.8
+            for (double peak : {0.05, 0.15, 0.3}) {
+                const auto a = guitarThrough(splitDef, peak, gain), b = guitarThrough(fullDef, peak, gain);
+                const auto ba = thirdOctaveBands(a), bb = thirdOctaveBands(b);
+                const double levelB = splitRmsDb(b, b.size() / 2), levelDiff = splitRmsDb(a, a.size() / 2) - levelB;
+                double worst = 0;
+                for (std::size_t i = 0; i < ba.size(); ++i)
+                    if (bb[i] > levelB - 40.0) worst = std::max(worst, std::abs(ba[i] - bb[i]));
+                if (std::getenv("SAS_SPLIT_VERBOSE")) std::printf("%-14s gain %+.1f in %.2f V: level %+.2f dB, worst band %.2f dB\n", name.c_str(), gain, peak, levelDiff, worst);
+                INFO(name << ", gain pots " << (gain < 0 ? "default" : "0.8") << ", " << peak << " V: level " << levelDiff << " dB, worst band " << worst << " dB");
+                CHECK(std::abs(levelDiff) < 0.5);
+                CHECK(worst < 1.0);
+            }
     }
 }

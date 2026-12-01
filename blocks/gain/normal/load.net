@@ -1,2 +1,3 @@
-* The Miller capacitance of the triode, repeated before a cut.
-C $CIN in 0 100p
+* The input capacitance of the triode, repeated before a cut: the block's CIN plus the tube's own Cgk and Cgp x (1 + stage gain). The stage
+* behind a cut is driven by an ideal source, so without this the stage before the cut would not see them.
+C $CIN in 0 200p
