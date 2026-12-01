@@ -5,6 +5,7 @@
 #include <set>
 #include <stdexcept>
 
+#include "sas/amp.h"
 #include "sas/amp_builder.h"
 #include "sas/poweramp.h"
 #include "sas/preamp.h"
@@ -318,4 +319,56 @@ TEST_CASE("inserting a stage keeps the other names") {
     }
     CHECK(namesOf(after, "G3_").size() == namesOf(after, "G2_").size());
     CHECK(loadBuiltAmp(after).preamp.stages.size() == 3);
+}
+
+TEST_CASE("every first-catalogue variant alone converges") {
+    const BlockCatalogue& cat = embeddedBlocks();
+    // The first catalogue (Task 3): one block of each kind, the first listed variant is the default the others are built around.
+    const std::vector<std::pair<std::string, std::vector<std::string>>> catalogue{
+        {"input", {"high", "low"}}, {"gain", {"normal", "cold", "hot"}}, {"stack", {"marshall"}},
+        {"master", {"volume"}},     {"pi", {"longtail"}},              {"power", {"el34x4"}}};
+    for (const auto& [kind, ids] : catalogue) {
+        std::vector<std::string> have;
+        for (const auto* v : cat.variants(kind)) have.push_back(v->id);
+        std::vector<std::string> want = ids;
+        std::sort(have.begin(), have.end());
+        std::sort(want.begin(), want.end());
+        INFO(kind);
+        CHECK(have == want);
+    }
+
+    for (const auto& [kind, ids] : catalogue)
+        for (const auto* variant : cat.variants(kind)) {
+            AmpRecipe r;
+            r.id = "6f1c2d4e-0000-4000-8000-000000000003";
+            r.name = "Catalogue " + kind + "/" + variant->id;
+            int n = 1;
+            for (const auto& [k, defaults] : catalogue) {
+                const std::string id = k == kind ? variant->id : defaults.front();
+                const BlockVariantDef* def = cat.find(k, id, 0);
+                INFO(k + "/" + id);
+                REQUIRE(def != nullptr);
+                r.blocks.push_back({"B" + std::to_string(n++), k, id, def->version});
+            }
+            const AmpBuildResult result = buildAmp(r, cat);
+            INFO(r.name);
+            INFO(result.error);
+            REQUIRE(result.ok);
+            const AmpDef def = loadBuiltAmp(result);
+
+            FullAmp amp(def, 48000.0);
+            std::vector<double> knobs;
+            for (const auto& k : def.preamp.knobs) knobs.push_back(k.def);
+            amp.setKnobs(knobs, def.power.presenceDefault);
+            double peak = 0.0;
+            bool finite = true;
+            for (int i = 0; i < 24000; ++i) {
+                const double out = amp.process(0.1 * std::sin(2.0 * 3.14159265358979 * 220.0 * i / 48000.0));
+                finite = finite && std::isfinite(out);
+                if (i >= 12000) peak = std::max(peak, std::abs(out));
+            }
+            REQUIRE(amp.newtonFailures() == 0);
+            REQUIRE(finite);
+            REQUIRE(peak > 0.0);
+        }
 }

@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="140" height="360" viewBox="0 0 140 360">
+<defs>
+<radialGradient id="$grad1" cx="70" cy="250" r="18" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#5b5246"/><stop offset="1" stop-color="#1a1612"/></radialGradient>
+</defs>
+<path id="wire_$STAGE" d="M0,250 H30 V200 H70 V232 M88,250 H140" fill="none" stroke="#6b5c44" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
+<path id="wire_static_$" d="M70,268 V290" fill="none" stroke="#5a4d3a" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<ellipse id="pot_$master" cx="70" cy="250" rx="18" ry="18" fill="url(#$grad1)" stroke="#9a8760" stroke-width="1.5"/>
+<ellipse id="dial_$master" cx="70" cy="250" rx="11" ry="11" fill="#26211c" stroke="#3b3329" stroke-width="1"/>
+<path id="ptr_$master" d="M70,250 L70,239" fill="none" stroke="#f0b53a" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+<ellipse id="lbl_$master" cx="104" cy="222" rx="1" ry="1" fill="none" stroke="none" stroke-width="0"/>
+<path id="ground_$70_290" d="M62,290 H78 M65.2,295 H74.8 M68,300 H72" fill="none" stroke="#8c7a55" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

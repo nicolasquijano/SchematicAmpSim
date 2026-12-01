@@ -1,0 +1,2 @@
+* The inverter's grid leak as the preamp sees it (the 2203's RMASTERLOAD).
+R $R17 in 0 1M

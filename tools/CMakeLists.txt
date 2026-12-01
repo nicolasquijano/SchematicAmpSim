@@ -116,3 +116,7 @@ target_link_libraries(sas_noise_check PRIVATE sas_engine sas_amps)
 # Command line over the engine (list amps, render a recording through one setting, measure): used by the MCP server in tools/mcp.
 add_executable(sas_cli sas_cli.cpp)
 target_link_libraries(sas_cli PRIVATE sas_engine sas_amps)
+
+# An amp built from catalogue blocks (blocks/): build result, stages, solver costs, plate DC and a short run (Newton failures, level).
+add_executable(sas_amp_build_check amp_build_check.cpp)
+target_link_libraries(sas_amp_build_check PRIVATE sas_engine)

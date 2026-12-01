@@ -1,0 +1,9 @@
+{
+  "label": "Long-tailed pair",
+  "version": 1,
+  "in": "in",
+  "out": "out",
+  "knobs": ["presence"],
+  "supply_ma": 0,
+  "input_load": "load.net"
+}

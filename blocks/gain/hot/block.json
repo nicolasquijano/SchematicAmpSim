@@ -1,0 +1,9 @@
+{
+  "label": "Hot gain stage",
+  "version": 1,
+  "in": "in",
+  "out": "out",
+  "knobs": ["gain"],
+  "supply_ma": 1.1,
+  "input_load": "load.net"
+}

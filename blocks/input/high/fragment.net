@@ -1,2 +1,3 @@
+* High input jack of the JCM800 2203: R2 (1M grid leak) and R3 (68k grid stopper).
 R $R1 in 0 1M
 R $R2 in out 68k

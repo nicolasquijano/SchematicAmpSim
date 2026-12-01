@@ -1,0 +1,14 @@
+* The JCM800 2203 tone stack: R15 33k slope resistor, C10 470p treble cap, C11 / C12 0.022u; treble 220k lin (its wiper is the
+* output), bass 1M log (variable resistor), middle 22k lin.
+*@knob {"role":"treble","default":0.6,"pot":{"type":"wiper","top":"$VR3T","bottom":"$VR3B","total":220e3,"taper":"linear"}}
+*@knob {"role":"bass","default":0.5,"pot":{"type":"variable","resistor":"$VR5","total":1e6,"taper":"log"}}
+*@knob {"role":"middle","default":0.5,"pot":{"type":"wiper","top":"$VR4T","bottom":"$VR4B","total":22e3,"taper":"linear"}}
+R $R15 in $m 33k
+C $C10 in $t 470p
+R $VR3T $t out 1
+R $VR3B out $n1 1
+C $C11 $m $n1 0.022u
+R $VR5 $n1 $n2 1
+R $VR4T $n2 $wm 1
+R $VR4B $wm 0 1
+C $C12 $m $wm 0.022u

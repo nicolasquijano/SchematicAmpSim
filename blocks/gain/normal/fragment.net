@@ -1,0 +1,13 @@
+* A 12AX7 gain stage: V1A of the JCM800 2203 (100k plate, 2k7 cathode bypassed by 0.68u), the 2203's supply decoupling (R8 10k,
+* C21B 50u), coupling cap C3 and the GAIN pot (1M log, the 2203's VR1) whose wiper is the output. CIN: the triode's Miller capacitance.
+*@knob {"role":"gain","default":0.6,"pot":{"type":"wiper","top":"$VRT","bottom":"$VRB","total":1e6,"taper":"log"}}
+C $CIN in 0 100p
+T $V in $p $k 12AX7
+R $RA $b $p 100k
+R $RK $k 0 2.7k
+C $CK $k 0 0.68u
+R $RD x $b 10k
+C $CD $b 0 50u
+C $CC $p $c 0.022u
+R $VRT $c out 1
+R $VRB out 0 1
