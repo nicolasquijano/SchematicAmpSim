@@ -196,9 +196,40 @@ std::vector<std::uint64_t> failuresByStage(FullAmp& amp) {
     return f;
 }
 
+// The grid positions of `mode` for `n` gain pots: per pot, an index into kGridPositions (0: 0.2, 1: 0.5, 2: 0.8). Full: every
+// combination, the first pot fastest. Reduced: all at 0.5, each pot alone at 0.2 and at 0.8, all at 0.2, all at 0.8; each position once.
+std::vector<std::vector<std::size_t>> gridOf(std::size_t n, ValidationMode mode) {
+    std::vector<std::vector<std::size_t>> grid;
+    if (mode == ValidationMode::Full) {
+        std::vector<std::size_t> at(n, 0);
+        for (;;) {
+            grid.push_back(at);
+            std::size_t g = 0;
+            while (g < at.size() && ++at[g] == std::size(kGridPositions)) at[g++] = 0;
+            if (g == at.size()) break;
+        }
+        return grid;
+    }
+    auto add = [&](const std::vector<std::size_t>& at) {
+        if (std::find(grid.begin(), grid.end(), at) == grid.end()) grid.push_back(at);
+    };
+    add(std::vector<std::size_t>(n, 1));
+    for (std::size_t g = 0; g < n; ++g)
+        for (std::size_t p : {std::size_t(0), std::size_t(2)}) {
+            std::vector<std::size_t> at(n, 1);
+            at[g] = p;
+            add(at);
+        }
+    add(std::vector<std::size_t>(n, 0));
+    add(std::vector<std::size_t>(n, 2));
+    return grid;
+}
+
 }  // namespace
 
-ValidationResult validateAmp(const AmpDef& def, const std::vector<std::string>& knobGainNames) {
+std::size_t validationGridPositions(std::size_t gainPots, ValidationMode mode) { return gridOf(gainPots, mode).size(); }
+
+ValidationResult validateAmp(const AmpDef& def, const std::vector<std::string>& knobGainNames, ValidationMode mode) {
     ValidationResult r;
     for (const auto& p : def.probes) r.probeFullScales.push_back(p.fullScale);
     r.outputDb = def.outputDb;
@@ -338,24 +369,22 @@ ValidationResult validateAmp(const AmpDef& def, const std::vector<std::string>& 
     }
     countFailures(f0, "with " + describe(defaults) + " at " + fmt(kHotVolts) + " V");
 
-    // 4. The hot signal at every grid position (every combination of the gain pots at 0.2 / 0.5 / 0.8).
-    std::vector<std::size_t> at(gains.size(), 0);
-    for (;;) {
+    // 4. The hot signal at every grid position (see ValidationMode).
+    for (const auto& at : gridOf(gains.size(), mode)) {
         std::vector<double> k = base;
         for (std::size_t g = 0; g < gains.size(); ++g) k[gains[g]] = kGridPositions[at[g]];
         f0 = failuresByStage(amp);
         bench->ramp(k, hot);
         for (std::size_t i = 0, n = std::size_t(kGridSeconds * kHostFs); i < n; ++i) bench->step(hot());
         countFailures(f0, "with " + describe(k) + " at " + fmt(kHotVolts) + " V");
-        std::size_t g = 0;
-        while (g < at.size() && ++at[g] == std::size(kGridPositions)) at[g++] = 0;
-        if (g == at.size()) break;
+        ++r.gridPositions;
     }
 
     // 5. A kick, then silence, with every gain pot at 0.8: the hot signal goes on through the knob move and kKickSeconds more, then 2 s of
     // nothing. An unstable loop that the power-up alone does not start is started here; what is left must die away.
     std::vector<double> loud = base;
     for (std::size_t g : gains) loud[g] = kGridPositions[std::size(kGridPositions) - 1];
+    // (Both modes end their grid with every gain pot at 0.8, so this ramp is short in both.)
     f0 = failuresByStage(amp);
     bench->ramp(loud, hot);
     for (std::size_t i = 0, n = std::size_t(kKickSeconds * kHostFs); i < n; ++i) bench->step(hot());

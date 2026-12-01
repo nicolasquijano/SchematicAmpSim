@@ -1,3 +1,4 @@
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
 #include <chrono>
@@ -305,6 +306,74 @@ AfterNote afterNote(const AmpDef& def) {
     for (std::size_t i = 1; i < tail.size(); ++i) rising += tail[i - 1] - mean < 0 && tail[i] - mean >= 0;
     r.hz = double(rising) / 0.5;
     return r;
+}
+
+// The Reduced grid (a user amp's edits) against the Full one (saving to the library): fewer positions, the same verdict on a good five-stage
+// amp and on a squealing one, in a fraction of the time. SAS_REDUCED_VERBOSE=1 prints the times.
+TEST_CASE("the reduced grid validates a built amp in a fraction of the full grid") {
+    // The position counts: 3^n for Full; for Reduced all at 0.5, each pot alone at 0.2 and 0.8, all at 0.2, all at 0.8 (each once).
+    CHECK(validationGridPositions(5, ValidationMode::Full) == 243);
+    CHECK(validationGridPositions(3, ValidationMode::Full) == 27);
+    CHECK(validationGridPositions(5, ValidationMode::Reduced) == 13);
+    CHECK(validationGridPositions(3, ValidationMode::Reduced) == 9);
+    CHECK(validationGridPositions(2, ValidationMode::Reduced) == 7);
+    CHECK(validationGridPositions(1, ValidationMode::Reduced) == 3);
+    CHECK(validationGridPositions(0, ValidationMode::Reduced) == 1);
+
+    auto timed = [](const AmpDef& def, ValidationMode mode, double& seconds) {
+        const auto t0 = std::chrono::steady_clock::now();
+        ValidationResult r = validateAmp(def, builtGainKnobs(def), mode);
+        seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        return r;
+    };
+    auto reasons = [](const ValidationResult& r) {
+        std::string why;
+        for (const auto& s : r.reasons) why += "\n  " + s;
+        return why;
+    };
+    // A known-good five-stage amp (the fender stack passes with five stages: the test above) passes both, and Reduced runs 13 positions.
+    {
+        const AmpDef def = buildRecipe({{"input", "high"}, {"gain", "normal"}, {"gain", "cold"}, {"gain", "hot"}, {"gain", "diodes"}, {"gain", "normal"},
+                                        {"stack", "fender"}, {"master", "volume"}, {"pi", "longtail"}, {"power", "el34x4"}});
+        double reducedS = 0, fullS = 0;
+        const ValidationResult reduced = timed(def, ValidationMode::Reduced, reducedS);
+        const ValidationResult full = timed(def, ValidationMode::Full, fullS);
+        if (std::getenv("SAS_REDUCED_VERBOSE")) std::printf("five stages: Reduced %.2f s, Full %.2f s\n", reducedS, fullS);
+        INFO("Reduced " << reducedS << " s:" << reasons(reduced) << "\nFull " << fullS << " s:" << reasons(full));
+        CHECK(reduced.ok);
+        CHECK(full.ok);
+        CHECK(reduced.gridPositions == 13);
+        CHECK(full.gridPositions == 243);
+        // The same amp measured the same way: the level and the meters do not depend on the grid.
+        CHECK(reduced.outputDb == Catch::Approx(full.outputDb).margin(1e-9));
+        CHECK(reduced.probeFullScales == full.probeFullScales);
+        CHECK(reducedS < 0.5 * fullS);
+    }
+    // Three stages, for the timings.
+    {
+        const AmpDef def = buildRecipe({{"input", "high"}, {"gain", "normal"}, {"gain", "cold"}, {"gain", "normal"}, {"stack", "marshall"}, {"master", "volume"},
+                                        {"pi", "longtail"}, {"power", "el34x4"}});
+        double reducedS = 0, fullS = 0;
+        const ValidationResult reduced = timed(def, ValidationMode::Reduced, reducedS);
+        const ValidationResult full = timed(def, ValidationMode::Full, fullS);
+        if (std::getenv("SAS_REDUCED_VERBOSE")) std::printf("three stages: Reduced %.2f s, Full %.2f s\n", reducedS, fullS);
+        INFO("Reduced " << reducedS << " s:" << reasons(reduced) << "\nFull " << fullS << " s:" << reasons(full));
+        CHECK(reduced.ok == full.ok);
+        CHECK(reduced.gridPositions == 9);
+        CHECK(full.gridPositions == 27);
+    }
+    // The squeal sweep's strongest feedback (30M, it squeals far over the threshold) fails both.
+    {
+        AmpDef def = buildRecipe({{"input", "high"}, {"gain", "normal"}, {"gain", "normal"}, {"stack", "marshall"}, {"master", "volume"}, {"pi", "longtail"}, {"power", "el34x4"}}, true);
+        def.preamp.netlistText += "\nR RFB G2_c G1_g 30M\n";
+        double reducedS = 0, fullS = 0;
+        const ValidationResult reduced = timed(def, ValidationMode::Reduced, reducedS);
+        const ValidationResult full = timed(def, ValidationMode::Full, fullS);
+        INFO("Reduced:" << reasons(reduced) << "\nFull:" << reasons(full));
+        CHECK_FALSE(reduced.ok);
+        CHECK_FALSE(full.ok);
+        CHECK_FALSE(reduced.reasons.empty());
+    }
 }
 
 // Review focus 3 of the amp builder plan: four and five gain stages (gain pots 4 and 5 on gain4 and gain5) across every stack, the gain
