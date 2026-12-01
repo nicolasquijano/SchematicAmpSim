@@ -1,0 +1,19 @@
+* The Hiwatt DR103 tone stack: C1000T 1n then C220T 220p in series to the top of the treble pot, R220 220k from their junction to
+* its bottom, R22A 22k to the middle pot (100k lin rheostat, C1000M 1n across it), the bass pot (470k log rheostat to ground), and
+* the R100L 100k / C47A 47n / C47B 47n network from the input to the bass pot. Treble 220k lin, its wiper is the output. The DR103's
+* values and tapers. Departure: the DR103's 22k R22M between the treble wiper and its master pot is left out (it belongs to the master).
+*@knob {"role":"treble","default":0.6,"pot":{"type":"wiper","top":"$VRTT","bottom":"$VRTB","total":220e3,"taper":"linear"}}
+*@knob {"role":"bass","default":0.5,"pot":{"type":"variable","resistor":"$VRB","total":470e3,"taper":"log"}}
+*@knob {"role":"middle","default":0.5,"pot":{"type":"variable","resistor":"$VRM","total":100e3,"taper":"linear"}}
+C $C1000T in $a 1n
+C $C220T $a $b 220p
+R $R220 $a $c 220k
+R $VRTT $b out 1
+R $VRTB out $c 1
+R $R22A $c $u 22k
+R $VRM $u $m 1
+C $C1000M $u $m 1n
+R $VRB $m 0 1
+R $R100L in $l 100k
+C $C47A $l $m 47n
+C $C47B $l 0 47n

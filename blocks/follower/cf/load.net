@@ -1,0 +1,6 @@
+* The coupling cap and the bias divider with its decoupling (all linear), repeated before a cut. The grid draws no current.
+C $CI in $g 0.022u
+R $RD x $b 10k
+C $CD $b 0 50u
+R $RB1 $b $g 1M
+R $RB2 $g 0 1M

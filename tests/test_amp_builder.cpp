@@ -321,16 +321,24 @@ TEST_CASE("inserting a stage keeps the other names") {
     CHECK(loadBuiltAmp(after).preamp.stages.size() == 3);
 }
 
-TEST_CASE("every first-catalogue variant alone converges") {
+TEST_CASE("every catalogue variant alone converges") {
     const BlockCatalogue& cat = embeddedBlocks();
-    // The first catalogue (Task 3): one block of each kind, the first listed variant is the default the others are built around.
+    // The catalogue: one block of each kind in recipe order, the first listed variant is the default the others are built around.
+    // An empty default ("") means the kind is left out of the recipe unless it is the kind under test (the cathode follower is optional).
     const std::vector<std::pair<std::string, std::vector<std::string>>> catalogue{
-        {"input", {"high", "low"}}, {"gain", {"normal", "cold", "hot"}}, {"stack", {"marshall"}},
-        {"master", {"volume"}},     {"pi", {"longtail"}},              {"power", {"el34x4"}}};
+        {"input", {"high", "low"}},
+        {"gain", {"normal", "cold", "hot", "diodes"}},
+        {"follower", {"", "cf"}},
+        {"stack", {"marshall", "fender", "vox", "hiwatt", "baxandall"}},
+        {"master", {"volume", "none"}},
+        {"pi", {"longtail"}},
+        {"power", {"el34x4"}}};
     for (const auto& [kind, ids] : catalogue) {
         std::vector<std::string> have;
         for (const auto* v : cat.variants(kind)) have.push_back(v->id);
-        std::vector<std::string> want = ids;
+        std::vector<std::string> want;
+        for (const auto& id : ids)
+            if (!id.empty()) want.push_back(id);
         std::sort(have.begin(), have.end());
         std::sort(want.begin(), want.end());
         INFO(kind);
@@ -345,6 +353,7 @@ TEST_CASE("every first-catalogue variant alone converges") {
             int n = 1;
             for (const auto& [k, defaults] : catalogue) {
                 const std::string id = k == kind ? variant->id : defaults.front();
+                if (id.empty()) continue;
                 const BlockVariantDef* def = cat.find(k, id, 0);
                 INFO(k + "/" + id);
                 REQUIRE(def != nullptr);

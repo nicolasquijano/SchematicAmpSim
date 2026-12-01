@@ -1,0 +1,21 @@
+* A 12AX7 gain stage with clipping diodes at its grid: V2A of the Marshall JCM900 2100 (R15 27k with C17 2n2 across it in series with
+* the grid; the clipping network BR1 + D2, three diodes in series each way from the grid to ground, as two SIGNAL3 diodes as in the
+* 2100's netlist; C6 47p grid to cathode; R150 150k plate; R8 1k5 cathode, unbypassed), with the gain blocks' supply decoupling (RD 10k,
+* CD 50u), coupling cap CC and GAIN pot (1M log, its wiper is the output). CIN: the triode's Miller capacitance (as the cold block).
+* Departure from the 2100: there the second gain pot VR2 sits between R15 and the grid; here the previous block's GAIN pot drives R15,
+* so the diodes clip behind 27k inside this block (also when the preamp is cut in front of it).
+*@knob {"role":"gain","default":0.6,"pot":{"type":"wiper","top":"$VRT","bottom":"$VRB","total":1e6,"taper":"log"}}
+R $R15 in $g 27k
+C $C17 in $g 2n2
+C $CIN $g 0 56p
+D $CLIPP $g 0 SIGNAL3
+D $CLIPN 0 $g SIGNAL3
+C $C6 $g $k 47p
+T $V $g $p $k 12AX7
+R $RA $b $p 150k
+R $RK $k 0 1.5k
+R $RD x $b 10k
+C $CD $b 0 50u
+C $CC $p $c 0.022u
+R $VRT $c out 1
+R $VRB out 0 1

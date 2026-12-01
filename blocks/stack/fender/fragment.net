@@ -1,0 +1,15 @@
+* The blackface Fender tone stack of the '65 Twin Reverb (vibrato channel, after V2A): C7 250p to the treble pot, R17 100k slope
+* resistor, C8 0.1u to the bottom of the treble pot, C9 0.047u to the middle pot; treble 250k log (its wiper is the output), bass
+* 250k and middle 10k (both variable resistors, log), the Twin's values and tapers. In the Twin the channel's volume pot loads the
+* treble wiper; here the next block does.
+*@knob {"role":"treble","default":0.6,"pot":{"type":"wiper","top":"$VRTT","bottom":"$VRTB","total":250e3,"taper":"log30"}}
+*@knob {"role":"bass","default":0.6,"pot":{"type":"variable","resistor":"$VRB","total":250e3,"taper":"log10"}}
+*@knob {"role":"middle","default":0.5,"pot":{"type":"variable","resistor":"$VRM","total":10e3,"taper":"log10"}}
+C $C7 in $t 250p
+R $R17 in $n 100k
+C $C8 $n $u 0.1u
+C $C9 $n $m 0.047u
+R $VRTT $t out 1
+R $VRTB out $u 1
+R $VRB $u $m 1
+R $VRM $m 0 1

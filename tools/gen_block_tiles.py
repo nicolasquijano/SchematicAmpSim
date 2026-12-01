@@ -245,8 +245,140 @@ def draw_power(t):
     gnd(t, 400, 310)
 
 
+def diode_v(t, cx, y0, name, down):
+    """A diode in a vertical wire, 26 high (wires end at y0 and y0 + 26); the triangle points down (anode at the top) or up."""
+    a, b = (y0 + 4, y0 + 20) if down else (y0 + 20, y0 + 4)
+    t.path('diode_$' + name, 'M%g,%g H%g L%g,%g Z M%g,%g H%g' % (cx - 7, a, cx + 7, cx, b, cx - 7, b, cx + 7), '#cdbd92', 2, '#2a251d')
+    t.box('diode ' + name, cx - 7, y0 + 4, cx + 7, y0 + 20)
+
+
+def draw_diodes(t):
+    """The gain stage with R15 || C17 and the clipping diodes at its grid: the gain tile moved 100 to the right."""
+    t.signal.append('M0,250 H20 M56,250 H178 M10,250 V200 H32 M44,200 H66 V250 '
+                    'M210,130 V218 M210,170 H284 M296,170 H340 V232 M358,250 H{W}')
+    res_h(t, 20, Y, 'R15')
+    cap_s(t, 38, 200, 'C17')
+    t.static.append('M70,250 V262 M70,274 V290 M100,250 V264 M126,250 V264 M100,290 V304 H126 V290 M210,296 H172 M160,296 H150 V250')
+    cap_v(t, 70, 268, 'CIN', 'R')
+    gnd(t, 70, 290)
+    diode_v(t, 100, 264, 'CLIPP', True)
+    diode_v(t, 126, 264, 'CLIPN', False)
+    gnd(t, 113, 304)
+    cap_s(t, 166, 296, 'C6')
+    tube(t, 210, Y, '$KEY', '$STAGE', t.tubes['V'])
+    res_v(t, 210, 94, 'RA', 'L')
+    t.path('rail_$', 'M120,60 H150', RAIL, 2, extra=' stroke-dasharray="6 5"')
+    t.static.append('M186,60 H210 V94 M210,60 H250 V72 M250,84 V96 M210,292 V300 M210,336 V340 M340,268 V290')
+    res_h(t, 150, 60, 'RD')
+    cap_v(t, 250, 78, 'CD', 'L')
+    gnd(t, 250, 96)
+    res_v(t, 210, 300, 'RK', 'L')
+    gnd(t, 210, 340)
+    cap_s(t, 290, 170, 'CC')
+    knob(t, 340, Y, 'gain', 372, 222, 0.6)
+    gnd(t, 340, 290)
+
+
+def draw_follower(t):
+    """Coupling cap, the bias divider from a decoupled node, the tube with its plate on the rail and the output on the cathode."""
+    t.signal.append('M0,250 H34 M46,250 H98 M130,292 V304 M130,298 H200 V250 H{W}')
+    cap_s(t, 40, Y, 'CI')
+    t.path('rail_$', 'M10,40 H200', RAIL, 2, extra=' stroke-dasharray="6 5"')
+    t.static.append('M130,218 V40 M30,40 V52 M30,88 V100 H90 V112 M90,124 V136 M60,100 V160 M60,196 V250 M60,250 V264 M60,300 V310')
+    res_v(t, 30, 52, 'RD', 'L')
+    cap_v(t, 90, 118, 'CD', 'L')
+    gnd(t, 90, 136)
+    res_v(t, 60, 160, 'RB1', 'L')
+    res_v(t, 60, 264, 'RB2', 'R')
+    gnd(t, 60, 310)
+    tube(t, 130, Y, '$KEY', '$STAGE', t.tubes['V'])
+    res_v(t, 130, 304, 'R13', 'L')
+    gnd(t, 130, 340)
+
+
+def draw_fender(t):
+    """The Marshall layout without the middle pot's wiper: C9 goes to the bottom of the bass pot (the top of the middle rheostat)."""
+    t.signal.append('M0,250 H30 V60 H64 M76,60 H150 V82 M168,100 H220 V250 H{W} M150,118 V182 M150,218 V272 '
+                    'M30,160 H48 M84,160 H114 M126,160 H150 M100,160 V219 M100,231 V250 H150')
+    cap_s(t, 70, 60, 'C7')
+    knob(t, 150, 100, 'treble', 190, 76, 0.6)
+    knob(t, 150, 200, 'bass', 190, 200, 0.6)
+    knob(t, 150, 290, 'middle', 190, 290)
+    t.static.append('M150,308 V320')
+    gnd(t, 150, 320)
+    res_h(t, 48, 160, 'R17')
+    cap_s(t, 120, 160, 'C8')
+    cap_v(t, 100, 225, 'C9', 'R')
+
+
+def draw_vox(t):
+    """Treble pot over the bass pot (wiper type, its wiper on R7); R35 / C4 / C5 from the input."""
+    t.signal.append('M0,250 H30 V60 H64 M76,60 H150 V82 M168,100 H220 V250 H{W} M150,118 V182 '
+                    'M30,160 H48 M84,160 H114 M126,160 H150 M100,160 V174 M100,186 V214 M100,200 H132')
+    cap_s(t, 70, 60, 'C6')
+    knob(t, 150, 100, 'treble', 190, 76, 0.6)
+    knob(t, 150, 200, 'bass', 190, 200)
+    t.static.append('M150,218 V232 M100,250 V262')
+    gnd(t, 150, 232)
+    res_h(t, 48, 160, 'R35')
+    cap_s(t, 120, 160, 'C4')
+    cap_v(t, 100, 180, 'C5', 'R')
+    res_v(t, 100, 214, 'R7', 'R')
+    gnd(t, 100, 262)
+
+
+def draw_hiwatt(t):
+    """Treble pot, R22A, the middle rheostat (C1000M beside it) and the bass rheostat in one column; R100L / C47A / C47B below."""
+    t.signal.append('M0,250 H30 V60 H64 M76,60 H124 M136,60 H190 V82 M208,100 H250 V250 H{W} M110,60 V84 M110,120 V140 H190 '
+                    'M190,118 V150 M190,186 V200 M190,192 H154 V212 M154,224 V244 H190 M190,236 V260 '
+                    'M30,250 V290 H48 M84,290 H124 M136,290 H160 V250 H190 M100,290 V304')
+    cap_s(t, 70, 60, 'C1000T')
+    cap_s(t, 130, 60, 'C220T')
+    res_v(t, 110, 84, 'R220', 'L')
+    knob(t, 190, 100, 'treble', 226, 76, 0.6)
+    res_v(t, 190, 150, 'R22A', 'L')
+    knob(t, 190, 218, 'middle', 226, 200)
+    cap_v(t, 154, 218, 'C1000M', 'R')
+    knob(t, 190, 278, 'bass', 226, 278)
+    t.static.append('M190,296 V308 M100,316 V326')
+    gnd(t, 190, 308)
+    res_h(t, 48, 290, 'R100L')
+    cap_s(t, 130, 290, 'C47A')
+    cap_v(t, 100, 310, 'C47B', 'R')
+    gnd(t, 100, 326)
+
+
+def draw_baxandall(t):
+    """Bass pot below the signal wire (its two caps beside it, R22KA under it), treble pot at the top right, R26 between the wipers."""
+    t.signal.append('M0,250 H34 M46,250 H84 M120,250 H176 V264 M70,250 V60 H104 M116,60 H260 V250 H{W} M230,60 V82 '
+                    'M140,250 V264 M140,300 V312 M158,282 H176 M176,276 V294 M176,306 V310 H140 M230,118 V134 M212,100 H200 V150 '
+                    'M200,186 V282 H176')
+    cap_s(t, 40, Y, 'C7')
+    res_h(t, 84, Y, 'R220A')
+    cap_s(t, 110, 60, 'C47PA')
+    knob(t, 230, 100, 'treble', 196, 72)
+    knob(t, 140, 282, 'bass', 104, 290)
+    cap_v(t, 176, 270, 'C001A', 'L')
+    cap_v(t, 176, 300, 'C01A', 'L')
+    res_v(t, 140, 312, 'R22KA', 'L')
+    gnd(t, 140, 348)
+    cap_v(t, 230, 140, 'C47NA', 'R')
+    t.static.append('M230,146 V156')
+    gnd(t, 230, 156)
+    res_v(t, 200, 150, 'R26', 'R')
+
+
+def draw_no_master(t):
+    t.signal.append('M0,250 H22 M58,250 H{W}')
+    res_h(t, 22, Y, 'RLINK')
+
+
 KINDS = {'input': (draw_input, 130), 'gain': (draw_gain, 290), 'stack': (draw_stack, 260), 'master': (draw_master, 140),
-         'pi': (draw_pi, 290), 'power': (draw_power, 440)}
+         'pi': (draw_pi, 290), 'power': (draw_power, 440), 'follower': (draw_follower, 230)}
+# Variants whose topology differs from their kind's first one.
+VARIANTS = {('gain', 'diodes'): (draw_diodes, 390), ('stack', 'fender'): (draw_fender, 260), ('stack', 'vox'): (draw_vox, 260),
+            ('stack', 'hiwatt'): (draw_hiwatt, 290), ('stack', 'baxandall'): (draw_baxandall, 290),
+            ('master', 'none'): (draw_no_master, 80)}
 
 
 # ---- checks -----------------------------------------------------------------------------------------------------------------------------------
@@ -291,7 +423,7 @@ def make(folder):
     with open(os.path.join(folder, 'block.json'), encoding='utf-8') as f:
         json.load(f)  # a folder without a valid block.json is not a block
     frag = read_fragment(os.path.join(folder, 'fragment.net'))
-    draw, width = KINDS[kind]
+    draw, width = VARIANTS.get((kind, os.path.basename(folder).split('@')[0]), KINDS[kind])
     if kind == 'input' and 'R3' in frag[0]:
         width = 160
     t = Tile(width, frag)
