@@ -4358,9 +4358,9 @@ sas::AmpRecipe twoStageUserRecipe(const std::string& name) {
     return r;
 }
 
-// Takes in the finished builds (a host's message loop does it; a test has none) until the slot is no longer building, for at most 60 s.
-SasProcessor::UserAmpStatus::State waitForUserAmp(SasProcessor& p, int slot) {
-    for (int i = 0; i < 6000; ++i) {
+// Takes in the finished builds (a host's message loop does it; a test has none) until the slot is no longer building, for at most `seconds`.
+SasProcessor::UserAmpStatus::State waitForUserAmp(SasProcessor& p, int slot, int seconds = 60) {
+    for (int i = 0; i < seconds * 100; ++i) {
         p.takeFinishedUserAmps();
         if (p.userAmpStatus(slot).state != SasProcessor::UserAmpStatus::State::Building) break;
         juce::Thread::sleep(10);
@@ -4532,12 +4532,13 @@ TEST_CASE("an old project (no USERAMPS node) opens with every slot empty") {
 
 namespace {
 
-// The amp builder refuses a fourth gain pot: a recipe that fails at once, with a reason.
-sas::AmpRecipe fourStageUserRecipe() {
-    sas::AmpRecipe r = twoStageUserRecipe("Four stages");
+// The amp builder refuses a sixth gain pot: a recipe that fails at once, with a reason.
+sas::AmpRecipe sixStageUserRecipe() {
+    sas::AmpRecipe r = twoStageUserRecipe("Six stages");
     const int version = r.blocks[1].version;
-    r.blocks.insert(r.blocks.begin() + 3, {{"G3", "gain", "normal", version}, {"G4", "gain", "normal", version}});
-    r.nextInstance = 5;
+    r.blocks.insert(r.blocks.begin() + 3, {{"G3", "gain", "normal", version}, {"G4", "gain", "normal", version}, {"G5", "gain", "normal", version},
+                                           {"G6", "gain", "normal", version}});
+    r.nextInstance = 7;
     return r;
 }
 
@@ -4607,7 +4608,7 @@ TEST_CASE("a user amp whose newest recipe failed reopens playing the last one th
     SasProcessor p;
     p.prepareToPlay(48000.0, 512);
     const sas::AmpRecipe good = twoStageUserRecipe("Last good");
-    sas::AmpRecipe bad = fourStageUserRecipe();
+    sas::AmpRecipe bad = sixStageUserRecipe();
     bad.id = good.id;  // the same amp, edited
     p.setUserRecipe(1, good);
     REQUIRE(waitForUserAmp(p, 1) == SasProcessor::UserAmpStatus::State::Ready);
@@ -4683,4 +4684,117 @@ TEST_CASE("a user slot the project cannot read opens empty and failed, and savin
     REQUIRE(waitForUserAmp(q, 4) == SasProcessor::UserAmpStatus::State::Ready);
     const auto replaced = xmlOf(stateOf(q));
     CHECK(userSlotXml(*replaced, 4)->getStringAttribute("recipe") != broken);
+}
+
+// ------------------------------------------------------------------ five gain stages
+
+TEST_CASE("gain4 and gain5 exist, sit at the end of the layout and leave older parameters alone") {
+    JuceInit init;
+    SasProcessor p;
+    const auto& params = p.getParameters();
+    REQUIRE(params.size() > 2);
+    auto idOf = [&](int i) { return dynamic_cast<juce::AudioProcessorParameterWithID*>(params[i])->paramID; };
+    CHECK(idOf(params.size() - 2) == ids::gain4);
+    CHECK(idOf(params.size() - 1) == ids::gain5);
+    CHECK(juce::String(ids::gain4) == "gain4");
+    CHECK(juce::String(ids::gain5) == "gain5");
+    for (int i = 0; i < params.size() - 2; ++i) CHECK((idOf(i) != ids::gain4 && idOf(i) != ids::gain5));
+    // The same knob as volume2: 0 to 10, 5 by default, one decimal shown.
+    auto* volume2 = dynamic_cast<juce::AudioParameterFloat*>(p.apvts.getParameter(ids::volume2));
+    for (const char* id : {ids::gain4, ids::gain5}) {
+        INFO(id);
+        auto* g = dynamic_cast<juce::AudioParameterFloat*>(p.apvts.getParameter(id));
+        REQUIRE(g != nullptr);
+        REQUIRE(volume2 != nullptr);
+        const juce::AudioProcessorParameter &a = *g, &b = *volume2;
+        CHECK(g->range.start == volume2->range.start);
+        CHECK(g->range.end == volume2->range.end);
+        CHECK(a.getDefaultValue() == b.getDefaultValue());
+        CHECK(g->convertFrom0to1(a.getDefaultValue()) == 5.0f);
+        CHECK(a.getText(g->convertTo0to1(7.25f), 16) == b.getText(volume2->convertTo0to1(7.25f), 16));
+        CHECK(a.isAutomatable());
+    }
+
+    // A project saved before gain4 and gain5 existed: every parameter it has keeps its value, the two new ones open at their default.
+    setParam(p, ids::volume, 7.5f);
+    setParam(p, ids::volume2, 2.5f);
+    setParam(p, ids::cleanGain, 9.0f);
+    setParam(p, ids::master, 3.0f);
+    setParam(p, ids::gain4, 8.0f);
+    setParam(p, ids::gain5, 1.0f);
+    auto xml = xmlOf(stateOf(p));
+    REQUIRE(xml != nullptr);
+    int removed = 0;
+    for (const char* id : {ids::gain4, ids::gain5})
+        for (auto* e = xml->getFirstChildElement(); e != nullptr; e = e->getNextElement())
+            if (e->hasTagName("PARAM") && e->getStringAttribute("id") == id) {
+                xml->removeChildElement(e, true);
+                ++removed;
+                break;
+            }
+    REQUIRE(removed == 2);
+    juce::MemoryBlock old;
+    juce::AudioProcessor::copyXmlToBinary(*xml, old);
+    SasProcessor q;
+    q.setStateInformation(old.getData(), int(old.getSize()));
+    for (int i = 0; i < params.size(); ++i) {
+        const juce::String id = idOf(i);
+        INFO(id);
+        auto* a = p.apvts.getParameter(id);
+        auto* b = q.apvts.getParameter(id);
+        REQUIRE(b != nullptr);
+        if (id == ids::gain4 || id == ids::gain5) CHECK(b->getValue() == Catch::Approx(b->getDefaultValue()));
+        else CHECK(b->getValue() == Catch::Approx(a->getValue()).margin(1e-6));
+    }
+    CHECK(q.apvts.getRawParameterValue(ids::cleanGain)->load() == Catch::Approx(9.0f));
+}
+
+namespace {
+
+// Five gain stages, cold and normal in turn, into the Marshall stack: they pass validation (in about 14 s, the 243 positions of the gain
+// grid). The fourth and fifth gain pots play on gain4 and gain5.
+sas::AmpRecipe fiveStageUserRecipe() {
+    sas::AmpRecipe r = twoStageUserRecipe("Five stages");
+    const sas::BlockCatalogue& cat = sas::embeddedBlocks();
+    r.blocks.erase(r.blocks.begin() + 1, r.blocks.begin() + 3);
+    const std::vector<std::array<std::string, 2>> gains{{"G1", "cold"}, {"G2", "normal"}, {"G3", "cold"}, {"G4", "normal"}, {"G5", "cold"}};
+    for (std::size_t g = 0; g < gains.size(); ++g)
+        r.blocks.insert(r.blocks.begin() + 1 + std::ptrdiff_t(g), {gains[g][0], "gain", gains[g][1], cat.find("gain", gains[g][1], 0)->version});
+    r.nextInstance = 6;
+    return r;
+}
+
+}  // namespace
+
+TEST_CASE("a five-stage user amp plays and its gain5 knob changes the output") {
+    JuceInit init;
+    SasProcessor p;
+    p.prepareToPlay(48000.0, 512);
+    const sas::AmpRecipe recipe = fiveStageUserRecipe();
+    p.setUserRecipe(3, recipe);
+    const auto t0 = juce::Time::getMillisecondCounterHiRes();
+    const auto state = waitForUserAmp(p, 3, 300);
+    INFO("built and validated in " << (juce::Time::getMillisecondCounterHiRes() - t0) / 1000.0 << " s");
+    std::string why;
+    for (const auto& s : p.userAmpStatus(3).reasons) why += "\n  " + s;
+    INFO(why);
+    REQUIRE(state == SasProcessor::UserAmpStatus::State::Ready);
+    const int amp = p.userSlotFirst() + 3;
+    const sas::AmpDef& def = p.amps()[std::size_t(amp)];
+    std::vector<std::string> gainParams;
+    for (const auto& u : def.ui)
+        if (u.group == "GAIN") gainParams.push_back(u.param);
+    CHECK(gainParams == std::vector<std::string>{"volume", "volume2", "clean_gain", "gain4", "gain5"});
+    setParam(p, ids::amp, float(amp));
+    REQUIRE(playUntilRunning(p, amp));
+    CHECK(finiteAndAudible(run(p, 40)));
+
+    // The knob reaches the circuit: gain5 all the way down is far quieter than all the way up.
+    setParam(p, ids::gain5, 10.0f);
+    const double up = rms(run(p, 60));
+    setParam(p, ids::gain5, 0.0f);
+    const double down = rms(run(p, 60));
+    INFO("gain5 at 10: " << up << ", at 0: " << down);
+    CHECK(std::isfinite(up));
+    CHECK(up > 2.0 * down);
 }

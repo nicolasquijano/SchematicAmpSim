@@ -68,8 +68,9 @@ converge, stay stable and sit at the same loudness as the factory amps.
   ("User amp 1" .. "User amp 8") at the end of the list once; which library amp a slot holds is project state, not a parameter. Automation of
   "amp" keeps working.
 - The knob parameters are fixed slots (`volume`, `volume2`, `clean_gain`, `bass`, `middle`, `treble`, `presence`, `master`, ...). A user amp maps
-  its knobs to existing slots: at most three gain pots (`volume`, `volume2`, `clean_gain`), the stack's own knobs, `master`, `presence`. The
-  builder enforces "at most three GAIN pots".
+  its knobs to slots: 1 to 5 gain stages, each with its GAIN pot, the pots in signal order on `volume`, `volume2`, `clean_gain` and two
+  parameters added for this at the end of the layout, `gain4` and `gain5` (user decision 2026-12-01; they were three before); the stack's
+  own knobs, `master`, `presence`. The builder enforces "at most five GAIN pots" (a sixth is refused with a reason).
 - Circuit drawings are SVGs with named ids the Circuit page reads (`wire_<STAGE>`, `pot_<param>`, `tube_<key>-<label>`, `val..._@R:NAME`, ...).
   They are made offline by Python tools; the plugin has no drawing generator.
 - Meters (probes) are per node label; a probe now reads the node of whichever stage is active (commit 0c53796).

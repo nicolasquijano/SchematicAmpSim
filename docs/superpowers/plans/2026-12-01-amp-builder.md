@@ -14,7 +14,7 @@
 
 - Windows build: `.\build.cmd target <target>`; tests: `build\tests\sas_tests.exe "<test name>"` and `build\tests\sas_plugin_tests.exe "<test name>"`. Do not run the whole suite per task (slow); 5 NAM tests crash locally and are known (ctest ids 113, 129, 220, 222, 223).
 - An embedded file is a C++ raw string: **each file must stay under 16000 bytes** (MSVC limit; `amps/CMakeLists.txt` aborts otherwise).
-- One channel in v1; at most **three GAIN pots** per amp, mapped to the existing slots `volume`, `volume2`, `clean_gain`; stack knobs to `bass`, `middle`, `treble`; `master`, `presence`.
+- One channel in v1; **1 to 5 gain stages**, each with its GAIN pot, mapped in order to `volume`, `volume2`, `clean_gain` and two new parameters `gain4`, `gain5` (added at the end of the layout, Task 9b; user decision 2026-12-01); stack knobs to `bass`, `middle`, `treble`; `master`, `presence`.
 - **8 user slots** appended once at the end of the `amp` choice list ("User amp 1" .. "User amp 8"); factory amp entries keep their order; `kMaxAmps` is 128 (`PluginProcessor.h:545`).
 - Never rename, remove or reuse a parameter id; choice lists only grow at the end (`docs/RELEASING.md`).
 - Qualities Normal, High and Efficient only for user amps; Lite and Eco play in Normal with a note.
@@ -240,6 +240,19 @@ UserAmpStatus userAmpStatus(int slot) const;
 - [ ] **Step 2–4: run to fail, implement, run** — PASS.
 - [ ] **Step 5: Commit** `feat: user amp slots`.
 
+### Task 9b: Five gain stages (parameters `gain4`, `gain5`)
+
+**Files:**
+- Modify: `plugin/PluginProcessor.h` (`ids::gain4`, `ids::gain5`), `plugin/PluginProcessor.cpp` (two knob parameters appended at the end of the layout, same range/default as `volume2`), wherever the processor maps amp.json `ui` slot names to parameters; `engine/src/amp_builder.cpp` (gain roles 4 and 5 map to `gain4`, `gain5`; a sixth gain pot is the error), `tests/test_amp_builder.cpp`, `tests/test_amp_validate.cpp`, `tests/plugin_tests.cpp`
+
+**Interfaces:**
+- The gain-slot order lives in ONE shared helper used by both `writeAmpJson` and `buildDrawings` (closes the Task 8 minor about drift).
+- Validation grid: every gain pot (up to five) at 0.2 / 0.5 / 0.8, master and tone at 0.5 (unchanged rule).
+
+- [ ] **Step 1: Write failing tests**: `"five gain stages build, map to gain4 and gain5, and validate or are refused with a reason"` (recipes with 4 and 5 gain blocks across stacks; each passes validation or is refused with a non-empty reason — never a squeal at the output: Review Focus 3); `"a sixth gain pot is refused"`; the sampled sweep covers 1..5 gain stages; plugin: `"gain4 and gain5 exist, sit at the end of the layout and leave older parameters alone"`; a 5-stage user slot plays and its `gain5` knob changes the output.
+- [ ] **Step 2–4: run to fail, implement, run** — PASS. Update the spec text (1 to 5 gain stages, `gain4`/`gain5`).
+- [ ] **Step 5: Commit** `feat: five gain stages in built amps`.
+
 ### Task 10: Revalidation on every edit, edits in the recipe
 
 **Files:**
@@ -257,7 +270,7 @@ UserAmpStatus userAmpStatus(int slot) const;
 - Modify: `plugin/PluginEditor.cpp` (the tab beside Rack, Tuner, Circuit; show it only when a user slot is selected or on demand), `plugin/I18n.cpp` and the nine `I18n<Lang>.cpp` files, `tests/plugin_tests.cpp`, `plugin/CMakeLists.txt`
 
 **Interfaces:**
-- Produces: `class BuilderPage final : public juce::Component { BuilderPage(SasProcessor&, const AmpLookAndFeel&); void setSlot(int slot); void refresh(); }`. Layout as the approved mockup A: a row of block cards (kind, variant label), "+" between gain stages (limited to five gain stages; "+" hidden at five), a variants panel under the row for the selected card with chips, "Remove stage", name field and colour swatches, status line (`Ready: stable, ~NN % CPU, level matched` / `Building…` / the failure reasons), buttons Test, Save to My amps, Update from library. Every visible string goes through `tr("…")` with an entry in all ten language files (English key first; the other files get their translation).
+- Produces: `class BuilderPage final : public juce::Component { BuilderPage(SasProcessor&, const AmpLookAndFeel&); void setSlot(int slot); void refresh(); }`. Layout as the approved mockup A: a row of block cards (kind, variant label), "+" between gain stages (limited to five gain stages; "+" hidden at five, see Task 9b), a variants panel under the row for the selected card with chips, "Remove stage", name field and colour swatches, status line (`Ready: stable, ~NN % CPU, level matched` / `Building…` / the failure reasons), buttons Test, Save to My amps, Update from library. Every visible string goes through `tr("…")` with an entry in all ten language files (English key first; the other files get their translation).
 - [ ] **Step 1: Write failing tests**: `"the Builder page builds a recipe card by card"` (create the page on an editor, call the cards' click paths through public test hooks `BuilderPage::clickCard(int)`, `clickVariant(const juce::String&)`, `clickAdd(int)`, `clickRemove(int)` and assert the slot recipe changes: variant swapped, a gain stage added at the right index, remove drops it); `"every Builder string has a translation in every language"` (iterate a `BuilderPage::strings()` list through `tr` for each language and assert none comes back equal to the English key except proper names).
 - [ ] **Step 2–4: run to fail, implement, run**; render once to a PNG with the existing screenshot test hook and look at it.
 - [ ] **Step 5: Commit** `feat: Builder page`.

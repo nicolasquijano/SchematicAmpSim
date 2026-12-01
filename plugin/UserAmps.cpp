@@ -18,7 +18,7 @@ constexpr double kEmptyOutputDb = 46.48;
 constexpr std::array<double, 2> kEmptyProbeFullScales{36.14, 10.0};
 
 // The gain pots of a built amp, in the builder's order (validateAmp ignores the names the amp does not have).
-const std::vector<std::string> kGainKnobs{"volume", "volume2", "clean_gain"};
+const std::vector<std::string>& kGainKnobs = sas::builtGainSlots();
 
 const sas::AmpDef& emptyBase() {
     static const sas::AmpDef def = [] {

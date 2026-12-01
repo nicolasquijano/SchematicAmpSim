@@ -44,6 +44,10 @@ inline constexpr const char* amp = "amp";
 // Knob slots: each amp's amp.json "ui" block says which slot drives which of its knobs.
 inline constexpr const char* volume = "volume";
 inline constexpr const char* volume2 = "volume2";
+// The gain pots 4 and 5 of a built amp with that many gain stages (1 to 3 play on volume, volume2 and clean_gain); declared at the end of
+// the layout, after every older parameter.
+inline constexpr const char* gain4 = "gain4";
+inline constexpr const char* gain5 = "gain5";
 inline constexpr const char* bass = "bass";
 inline constexpr const char* middle = "middle";
 inline constexpr const char* treble = "treble";

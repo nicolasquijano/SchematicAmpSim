@@ -14,6 +14,7 @@
 
 #include "sas/amp.h"
 #include "sas/amp_builder.h"
+#include "sas/amp_validate.h"
 #include "sas/netlist.h"
 #include "sas/poweramp.h"
 #include "sas/preamp.h"
@@ -245,21 +246,33 @@ TEST_CASE("a recipe builds and loads") {
     play(monoDef);
 }
 
-TEST_CASE("a fourth gain pot is refused") {
+TEST_CASE("a sixth gain pot is refused") {
     const BlockCatalogue cat = stubCatalogue();
     AmpRecipe r = twoStageRecipe();
-    r.blocks.insert(r.blocks.begin() + 3, {{"G3", "gain", "normal", 1}, {"G4", "gain", "normal", 1}});
+    r.blocks.insert(r.blocks.begin() + 3, {{"G3", "gain", "normal", 1}, {"G4", "gain", "normal", 1}, {"G5", "gain", "normal", 1}, {"G6", "gain", "normal", 1}});
     const AmpBuildResult result = buildAmp(r, cat);
     CHECK_FALSE(result.ok);
-    CHECK(result.error.find("gain") != std::string::npos);
+    CHECK(result.error.find("6 gain pots: at most five") != std::string::npos);
     CHECK_THROWS_AS(loadBuiltAmp(result), std::runtime_error);
 
-    // Three are fine.
-    r.blocks.erase(r.blocks.begin() + 4);
-    const AmpBuildResult three = buildAmp(r, cat);
-    INFO(three.error);
-    CHECK(three.ok);
-    CHECK(loadBuiltAmp(three).preamp.stages.size() == 3);
+    // Five are fine: the fourth and the fifth play on gain4 and gain5.
+    r.blocks.erase(r.blocks.begin() + 6);
+    const AmpBuildResult five = buildAmp(r, cat);
+    INFO(five.error);
+    REQUIRE(five.ok);
+    const AmpDef def = loadBuiltAmp(five);
+    CHECK(def.preamp.stages.size() == 5);
+    CHECK(def.preamp.knobs[def.knobIndex("volume")].pot.top == "G1_VRT");
+    CHECK(def.preamp.knobs[def.knobIndex("volume2")].pot.top == "G2_VRT");
+    CHECK(def.preamp.knobs[def.knobIndex("clean_gain")].pot.top == "G3_VRT");
+    CHECK(def.preamp.knobs[def.knobIndex("gain4")].pot.top == "G4_VRT");
+    CHECK(def.preamp.knobs[def.knobIndex("gain5")].pot.top == "G5_VRT");
+    std::vector<std::string> labels;
+    for (const auto& u : def.ui)
+        if (u.group == "GAIN") labels.push_back(u.param + " " + u.label);
+    CHECK(labels == std::vector<std::string>{"volume GAIN 1", "volume2 GAIN 2", "clean_gain GAIN 3", "gain4 GAIN 4", "gain5 GAIN 5"});
+    CHECK(builtGainSlots() == std::vector<std::string>{"volume", "volume2", "clean_gain", "gain4", "gain5"});
+    play(def);
 
     // A block the catalogue does not have names itself.
     r.blocks[1].variant = "nope";
@@ -498,7 +511,8 @@ std::string describe(const std::vector<std::pair<std::string, std::string>>& blo
 // The built amp with its default knobs, `seconds` of a 220 Hz sine at `volts`: every netlist solves (no Newton failure) and the output stays
 // finite. `watch` (nodes of the preamp): returns the largest |voltage| each one reached over the second half of the run (after the
 // power-up transient), read in the last netlist that has it (the block's own; an earlier one only holds its linear input load).
-std::vector<double> converges(const AmpDef& def, double volts, double seconds, const std::vector<std::string>& watch = {}) {
+// `failures`: when given, the Newton failures are counted there instead of failing the test (the caller decides).
+std::vector<double> converges(const AmpDef& def, double volts, double seconds, const std::vector<std::string>& watch = {}, std::uint64_t* failures = nullptr) {
     std::vector<std::string> texts{def.preamp.netlistText};
     for (const auto& s : def.preamp.stages) texts.push_back(s.netlistText);
     std::vector<std::pair<std::size_t, Node>> at;
@@ -523,7 +537,8 @@ std::vector<double> converges(const AmpDef& def, double volts, double seconds, c
         if (2 * i >= n)
             for (std::size_t k = 0; k < at.size(); ++k) peak[k] = std::max(peak[k], std::abs(amp.pre().solver(at[k].first).voltage(at[k].second)));
     }
-    CHECK(amp.newtonFailures() == 0);
+    if (failures) *failures = amp.newtonFailures();
+    else CHECK(amp.newtonFailures() == 0);
     CHECK(finite);
     return peak;
 }
@@ -536,14 +551,15 @@ TEST_CASE("sampled block combinations build and converge or are refused with a r
         stacks{"marshall", "fender", "vox", "hiwatt", "baxandall"}, masters{"volume", "none"}, pis{"longtail", "cathodyne"},
         powers{"el34x4", "el34x2", "6l6gcx2", "6l6gcx4", "el84x2", "el84x4", "6v6x2", "kt88x2", "kt88x4"};
     // A fixed seed and std::mt19937 (its sequence is fixed by the standard): the same 60 recipes on every machine. The first 18 pair every
-    // phase inverter with every power block; stack and gain-stage count (1 to 3: every gain variant has a gain pot, and the builder takes
-    // at most three) run through all 15 pairs; the rest is drawn. None of them may be refused: a refusal here is a regression.
+    // phase inverter with every power block; stack and gain-stage count (1 to 5: every gain variant has a gain pot, and the builder takes
+    // at most five) run through all 25 pairs; the rest is drawn. None of them may be refused: a refusal here is a regression.
     std::mt19937 rng(20261201u);
     auto pick = [&](const std::vector<std::string>& v) { return v[rng() % v.size()]; };
     std::set<std::pair<std::string, std::string>> pairs;
+    std::set<std::pair<std::string, int>> stackStages;
     for (int i = 0; i < 60; ++i) {
         std::vector<std::pair<std::string, std::string>> blocks{{"input", pick(inputs)}};
-        const int stages = 1 + (i / 5) % 3;
+        const int stages = 1 + (i / 5) % 5;
         const int follower = rng() % 3 == 0 ? int(rng() % stages) : -1;  // a cathode follower after this gain stage, in one recipe of three
         for (int g = 0; g < stages; ++g) {
             blocks.push_back({"gain", pick(gains)});
@@ -559,13 +575,28 @@ TEST_CASE("sampled block combinations build and converge or are refused with a r
         INFO("recipe " << i << ": " << describe(blocks));
         INFO("refused: " << result.error);
         REQUIRE(result.ok);
-        converges(loadBuiltAmp(result), 0.1, 0.25);
+        // Up to three gain stages every recipe solves. Four and five stages may not at their default knobs; such an amp must then be
+        // refused by the validation (what a user slot runs before it plays an amp), with a reason.
+        const AmpDef def = loadBuiltAmp(result);
+        std::uint64_t failures = 0;
+        converges(def, 0.1, 0.25, {}, stages >= 4 ? &failures : nullptr);
+        if (failures > 0) {
+            const ValidationResult v = validateAmp(def, builtGainSlots());
+            std::string why;
+            for (const auto& s : v.reasons) why += "\n  " + s;
+            INFO(failures << " Newton failures at the default knobs; validation:" << why);
+            if (std::getenv("SAS_SWEEP_VERBOSE")) std::printf("recipe %d (%s): %llu Newton failures, validation:%s\n", i, describe(blocks).c_str(), (unsigned long long)failures, v.ok ? " passes" : why.c_str());
+            CHECK_FALSE(v.ok);
+            CHECK_FALSE(v.reasons.empty());
+        }
         pairs.insert({pi, power});
+        stackStages.insert({blocks[blocks.size() - 4].second, stages});
     }
     CHECK(pairs.size() == pis.size() * powers.size());
+    CHECK(stackStages.size() == stacks.size() * 5);
 
-    // Refused with a reason: four and five gain stages are one gain pot too many for the plugin's three gain slots, and the error says so.
-    for (int stages : {4, 5}) {
+    // Refused with a reason: six gain stages are one gain pot too many for the plugin's five gain slots, and the error says so.
+    for (int stages : {6}) {
         std::vector<std::pair<std::string, std::string>> blocks{{"input", "high"}};
         for (int g = 0; g < stages; ++g) blocks.push_back({"gain", gains[std::size_t(g) % gains.size()]});
         for (const auto& b : std::vector<std::pair<std::string, std::string>>{
@@ -575,7 +606,7 @@ TEST_CASE("sampled block combinations build and converge or are refused with a r
         INFO(describe(blocks));
         INFO(result.error);
         CHECK_FALSE(result.ok);
-        CHECK(result.error.find(std::to_string(stages) + " gain pots: at most three") != std::string::npos);
+        CHECK(result.error.find(std::to_string(stages) + " gain pots: at most five") != std::string::npos);
     }
 
     // The clipping diodes behind another gain stage, driven hard (0.3 V): they conduct (their node is held well below the block input) and every
@@ -671,7 +702,8 @@ std::vector<double> guitarThrough(const AmpDef& def, double peak, double gainKno
     for (const auto& k : def.preamp.knobs) knobs.push_back(k.def);
     if (gainKnob >= 0.0)
         for (std::size_t i = 0; i < knobs.size(); ++i)
-            if (def.preamp.knobs[i].name == "volume" || def.preamp.knobs[i].name == "volume2" || def.preamp.knobs[i].name == "clean_gain") knobs[i] = gainKnob;
+            for (const auto& slot : builtGainSlots())
+                if (def.preamp.knobs[i].name == slot) knobs[i] = gainKnob;
     amp.setKnobs(knobs, def.power.presenceDefault);
     const ParsedNetlist net = parseNetlist(def.preamp.netlistText);
     double vgkMax = -1e9;
@@ -719,8 +751,8 @@ TEST_CASE("a built amp split in stages matches its one-netlist version", "[slow]
     const std::vector<std::pair<std::string, Blocks>> recipes{
         {"3 gain stages",
          {{"input", "high"}, {"gain", "normal"}, {"gain", "hot"}, {"gain", "normal"}, {"stack", "marshall"}, {"master", "volume"}, {"pi", "longtail"}, {"power", "el34x4"}}},
-        // The brief asked for five gain stages, but the builder takes at most three gain pots (and every gain variant has one), so the
-        // second recipe is another three-stage mix with the other stack.
+        // The brief asked for five gain stages, but the builder took at most three gain pots when the tiers below were measured, so the
+        // second recipe is another three-stage mix with the other stack (the builder now takes five; these tiers are not measured for them).
         {"3 gain stages, fender",
          {{"input", "high"}, {"gain", "cold"}, {"gain", "hot"}, {"gain", "normal"}, {"stack", "fender"}, {"master", "volume"}, {"pi", "longtail"},
           {"power", "el34x4"}}},
@@ -937,6 +969,19 @@ TEST_CASE("a built amp's drawing has what the Circuit page reads") {
     // Three gain blocks do not fit in one row of 1320: the drawing wraps.
     const std::size_t h = d.preampSvg.find("height=\"");
     CHECK(std::atof(d.preampSvg.c_str() + h + 8) > 800.0);
+
+    // Five gain stages: the fourth and fifth pots are drawn on gain4 and gain5, as amp.json has them.
+    const AmpRecipe five = recipeOf(cat, "Five stages", {{"input", "high"}, {"gain", "normal"}, {"gain", "cold"}, {"gain", "hot"}, {"gain", "diodes"},
+                                                         {"gain", "normal"}, {"stack", "fender"}, {"master", "volume"}, {"pi", "longtail"}, {"power", "el34x4"}});
+    const AmpBuildResult fiveResult = buildAmp(five, cat);
+    INFO(fiveResult.error);
+    REQUIRE(fiveResult.ok);
+    const AmpDef fiveDef = loadBuiltAmp(fiveResult);
+    const AmpDrawings fiveDrawings = buildDrawings(five, cat);
+    checkDrawings(five, fiveResult, fiveDef, fiveDrawings);
+    CHECK(fiveDrawings.preampSvg.find("pot_gain4") != std::string::npos);
+    CHECK(fiveDrawings.preampSvg.find("pot_gain5") != std::string::npos);
+    CHECK(fiveDrawings.preampSvg.find("pot_gain\"") == std::string::npos);
 }
 
 TEST_CASE("every catalogue variant alone draws all its parts") {

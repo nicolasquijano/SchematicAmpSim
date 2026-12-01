@@ -135,6 +135,10 @@ Layout SasProcessor::createLayout(const std::vector<sas::AmpDef>& defs) {
     RackState::addParams(l, sas::ModuleType::Cabinet, 0);
     RackState::addParams(l, sas::ModuleType::Mixer, 0);
     RackState::addExtraInstances(l, ampNames);
+    // The gain pots 4 and 5 of a built amp with that many gain stages (amp.json "ui" names them like any other slot). New parameters go
+    // here, after everything older, so a saved project keeps every other value.
+    l.add(knob(ids::gain4, "Gain 4", 5.0f));
+    l.add(knob(ids::gain5, "Gain 5", 5.0f));
     return l;
 }
 

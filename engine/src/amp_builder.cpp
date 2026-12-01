@@ -23,7 +23,36 @@ struct BuildError : std::runtime_error {
     using std::runtime_error::runtime_error;
 };
 
-const char* const kGainSlots[] = {"volume", "volume2", "clean_gain"};
+}  // namespace
+
+const std::vector<std::string>& builtGainSlots() {
+    static const std::vector<std::string> slots{"volume", "volume2", "clean_gain", "gain4", "gain5"};
+    return slots;
+}
+
+namespace {
+
+// The plugin slot of every knob of every block (by block, then by role), in signal order: the preamp blocks, then the power section. A gain
+// pot takes the next of builtGainSlots(), any other knob its role. writeAmpJson and buildDrawings both take the slots from here, so the
+// drawing's pots name the knobs amp.json gives. `List` holds anything with `inst` and `def`. Throws BuildError for too many gain pots.
+template <class List>
+std::map<const BlockInstance*, std::map<std::string, std::string>> knobSlots(const List& pre, const List& power) {
+    const auto& gainSlots = builtGainSlots();
+    std::size_t gains = 0;
+    for (const auto* list : {&pre, &power})
+        for (const auto& b : *list)
+            for (const auto& k : b.def->knobs) gains += k.role == "gain";
+    if (gains > gainSlots.size())
+        throw BuildError("the amp has " + std::to_string(gains) +
+                         " gain pots: at most five (they play on the volume, volume2, clean_gain, gain4 and gain5 knobs)");
+    std::map<const BlockInstance*, std::map<std::string, std::string>> slots;
+    std::size_t gain = 0;
+    for (const auto* list : {&pre, &power})
+        for (const auto& b : *list)
+            for (const auto& k : b.def->knobs) slots[b.inst][k.role] = k.role == "gain" ? gainSlots[gain++] : k.role;
+    return slots;
+}
+
 constexpr double kRailVolts = 450.0;
 constexpr double kRailOhms = 100.0;  // the source resistance of the whole preamp's rail; a stage gets it scaled by total / stage current
 
@@ -272,12 +301,11 @@ bool isColour(const std::string& c) {
 // amp.json: knobs on the plugin's slots, probes, the stages and their links, the power amp from the *@power lines.
 std::string writeAmpJson(const AmpRecipe& recipe, const std::vector<Block>& pre, const std::vector<Block>& power,
                          const std::vector<std::vector<std::size_t>>& stages) {
+    const auto slots = knobSlots(pre, power);
     std::size_t gains = 0;
     for (const auto* list : {&pre, &power})
         for (const auto& b : *list)
             for (const auto& k : b.def->knobs) gains += k.role == "gain";
-    if (gains > 3)
-        throw BuildError("the amp has " + std::to_string(gains) + " gain pots: at most three (they play on the volume, volume2 and clean_gain knobs)");
 
     ojson ui = ojson::array(), knobs = ojson::array(), presence, params = ojson::object();
     std::set<std::string> roles;
@@ -311,9 +339,10 @@ std::string writeAmpJson(const AmpRecipe& recipe, const std::vector<Block>& pre,
                 if (!isPreampRole(role)) throw BuildError("block " + b.name + ": unknown knob role '" + role + "'");
                 if (!isPreampKind(b.def->kind)) throw BuildError("block " + b.name + ": a " + role + " knob belongs to a preamp block");
                 if (!line->contains("pot") || !line->at("pot").is_object()) throw BuildError("block " + b.name + ": the *@knob line of '" + role + "' has no \"pot\"");
-                std::string slot = role, label, group;
+                const std::string slot = slots.at(b.inst).at(role);
+                std::string label, group;
                 if (role == "gain") {
-                    slot = kGainSlots[gain++];
+                    ++gain;
                     label = gains > 1 ? "GAIN " + std::to_string(gain) : "GAIN";
                     group = "GAIN";
                 } else {
@@ -506,7 +535,8 @@ AmpDef loadBuiltAmp(const AmpBuildResult& result) {
 //
 // A tile (blocks/<kind>/<id>/tile.svg, tools/gen_block_tiles.py) is 360 high, its signal wire enters at (0, 250) and leaves at (width, 250).
 // Its placeholders become, per block:
-//   pot_$<role> (dial_, ptr_, lbl_)  the knob's slot: pot_volume, pot_volume2, pot_clean_gain for the gain pots in order, pot_<role> else
+//   pot_$<role> (dial_, ptr_, lbl_)  the knob's slot: pot_volume, pot_volume2, pot_clean_gain, pot_gain4, pot_gain5 for the gain pots in
+//                                     order (builtGainSlots), pot_<role> else
 //   glow_$STAGE                       glow_<stage>_<instance> (the page reads the stage before the first '_'); $STAGE_B: <stage>_B
 //   $STAGE                            the stage: INPUT, V<n>, the gain stage before a follower / stack / master between gain stages, OUT
 //                                     after the last gain stage; PHASE for the phase inverter, POWER for the power block
@@ -830,12 +860,7 @@ AmpDrawings buildDrawings(const AmpRecipe& recipe, const BlockCatalogue& catalog
     }
 
     // The knob slots, as writeAmpJson gives them.
-    std::map<const BlockInstance*, std::map<std::string, std::string>> slots;
-    std::size_t gain = 0;
-    for (const auto* list : {&pre, &power})
-        for (const auto& it : *list)
-            for (const auto& k : it.def->knobs)
-                slots[it.inst][k.role] = k.role == "gain" ? (gain < 3 ? kGainSlots[gain++] : "gain") : k.role;
+    auto slots = knobSlots(pre, power);
 
     // The stages: the probe labels of the built amp.
     std::size_t gains = 0, lastGain = 0;

@@ -18,7 +18,8 @@
 //  - the probes' full scales from a hot run, as the [.calibrate] test and tools/gen_circuits.py --calibrate do.
 //
 // Pure: no global state, no files; the def is not modified. Cost: about 5.4 s of audio through the full circuits plus 0.19 s per grid
-// position (3, 9 or 27). Measured (Release, one thread): 0.6 to 1.2 s for built amps of one or two gain pots, 1.4 to 8 s for the factory amps.
+// position (3, 9, 27, 81 or 243). Measured (Release, one thread): 0.6 to 1.2 s for built amps of one or two gain pots, 4.3 to 5.2 s for
+// four, 12.6 to 16 s for five (2026-12-01, one recipe per stack), 1.4 to 8 s for the factory amps.
 
 #include <string>
 #include <vector>
@@ -34,7 +35,7 @@ struct ValidationResult {
     std::vector<double> probeFullScales;  // one per def.probes, in order
 };
 
-// `knobGainNames`: the names of the amp's gain pots (e.g. {"volume", "volume2", "clean_gain"} filtered to the knobs the def has); names the
+// `knobGainNames`: the names of the amp's gain pots (a built amp: builtGainSlots(), sas/amp_builder.h); names the
 // def does not have are ignored.
 ValidationResult validateAmp(const AmpDef& def, const std::vector<std::string>& knobGainNames);
 // Sets def.outputDb and each probe's full scale from the result.

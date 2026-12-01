@@ -1,5 +1,6 @@
 #include <catch2/catch_test_macros.hpp>
 
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -38,7 +39,7 @@ std::vector<std::string> factoryGainKnobs(const AmpDef& def) {
 // The built amp's gain pots, as the builder names them.
 std::vector<std::string> builtGainKnobs(const AmpDef& def) {
     std::vector<std::string> v;
-    for (const char* n : {"volume", "volume2", "clean_gain"})
+    for (const auto& n : builtGainSlots())
         for (const auto& k : def.preamp.knobs)
             if (k.name == n) v.push_back(n);
     return v;
@@ -267,4 +268,84 @@ TEST_CASE("an amp that squeals once it has been played is refused") {
     for (const auto& [m, v] : verdict)
         if (v == "kick") CHECK(restHot[m] > 0.2);
     CHECK(restHot[30] > 0.2);
+}
+
+// After a note with every gain pot at 0.8 and the tone knobs and master at 0.5 (0.3 s of the validator's hot 0.3 V 220 Hz sine), 2 s of
+// silence through the full circuits at 96 kHz: the largest speaker volts in the 0.5 s before the last and in the last 0.5 s, and the
+// frequency of what is left in the last 0.5 s (its rising zero crossings: the supply hum is 100 or 120 Hz and its harmonics, a squeal is
+// usually far higher). Not the validator's code: a second look at what reaches the output of an amp it passed.
+struct AfterNote {
+    double before = 0, last = 0, hz = 0;
+};
+AfterNote afterNote(const AmpDef& def) {
+    FullAmp amp(def, 2.0 * kFs, false, true);
+    std::vector<double> knobs;
+    for (const auto& k : def.preamp.knobs) {
+        const bool half = k.name == "bass" || k.name == "middle" || k.name == "treble" || k.name == "master";
+        knobs.push_back(half ? 0.5 : k.def);
+    }
+    for (const auto& n : builtGainKnobs(def)) knobs[def.knobIndex(n)] = 0.8;
+    amp.setKnobs(knobs, def.power.presenceDefault);
+    const double w = 2.0 * 3.14159265358979 * 220.0 / (2.0 * kFs);
+    AfterNote r;
+    const std::size_t note = std::size_t(0.3 * 2.0 * kFs), n = note + std::size_t(2.0 * 2.0 * kFs), window = std::size_t(0.5 * 2.0 * kFs);
+    std::vector<double> tail;
+    for (std::size_t i = 0; i < n; ++i) {
+        const double y = amp.process(i < note ? 0.3 * std::sin(w * double(i)) : 0.0);
+        if (i >= n - window) {
+            r.last = std::max(r.last, std::abs(y));
+            tail.push_back(y);
+        } else if (i >= n - 2 * window) {
+            r.before = std::max(r.before, std::abs(y));
+        }
+    }
+    double mean = 0;
+    for (double y : tail) mean += y / double(tail.size());
+    int rising = 0;
+    for (std::size_t i = 1; i < tail.size(); ++i) rising += tail[i - 1] - mean < 0 && tail[i] - mean >= 0;
+    r.hz = double(rising) / 0.5;
+    return r;
+}
+
+// Review focus 3 of the amp builder plan: four and five gain stages (gain pots 4 and 5 on gain4 and gain5) across every stack, the gain
+// variants in turn. Each one either passes validation, and then holds no more than its hum after a note with every gain pot at 0.8 (no
+// squeal reaches the output), or is refused with reasons in plain words. Measured: every stack passes with four stages; with five, the
+// marshall stack is refused (it squeals after a note at 0.8), the others pass. SAS_FIVE_VERBOSE=1 prints each verdict and how long the validation took.
+TEST_CASE("five gain stages build, map to gain4 and gain5, and validate or are refused with a reason", "[slow]") {
+    const std::vector<std::string> gains{"normal", "cold", "hot", "diodes"};
+    for (const char* stack : {"marshall", "fender", "vox", "hiwatt", "baxandall"})
+        for (int stages : {4, 5}) {
+            std::vector<std::pair<std::string, std::string>> blocks{{"input", "high"}};
+            for (int g = 0; g < stages; ++g) blocks.push_back({"gain", gains[std::size_t(g) % gains.size()]});
+            for (const auto& b : std::vector<std::pair<std::string, std::string>>{{"stack", stack}, {"master", "volume"}, {"pi", "longtail"}, {"power", "el34x4"}})
+                blocks.push_back(b);
+            const AmpDef def = buildRecipe(blocks);
+            const auto knobs = builtGainKnobs(def);
+            INFO(stack << ", " << stages << " gain stages");
+            REQUIRE(knobs.size() == std::size_t(stages));
+            CHECK(def.preamp.knobs[def.knobIndex("gain4")].pot.top == "G4_VRT");
+            if (stages == 5) CHECK(def.preamp.knobs[def.knobIndex("gain5")].pot.top == "G5_VRT");
+            else CHECK_THROWS(def.knobIndex("gain5"));
+
+            const auto t0 = std::chrono::steady_clock::now();
+            const ValidationResult r = validateAmp(def, knobs);
+            const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+            std::string why;
+            for (const auto& s : r.reasons) why += "\n  " + s;
+            const AfterNote after = r.ok ? afterNote(def) : AfterNote{};
+            if (std::getenv("SAS_FIVE_VERBOSE"))
+                std::printf("%-10s %d stages: %s in %.1f s (output_db %.1f, after a note %.3f V, then %.3f V at %.0f Hz)%s\n", stack, stages,
+                            r.ok ? "passes" : "refused", seconds, r.outputDb, after.before, after.last, after.hz, why.c_str());
+            INFO("validation " << seconds << " s:" << why);
+            CHECK((r.ok == r.reasons.empty()));
+            for (const auto& s : r.reasons) CHECK(s.size() > 20);  // a reason in words, not a bare code
+            // What an amp it passed leaves after the note: under the validator's silence floor (0.2 V), and either tiny, the supply hum
+            // (100 Hz: its fundamental; measured 0.004 to 0.186 V, the most with five stages into the vox stack), or dying away. A squeal
+            // holds at its own, higher pitch.
+            if (r.ok) {
+                INFO("after a note " << after.before << " V, then " << after.last << " V at " << after.hz << " Hz");
+                CHECK(after.last < 0.2);
+                CHECK((after.last < 0.02 || after.hz < 150.0 || after.last < 0.8 * after.before));
+            }
+        }
 }
