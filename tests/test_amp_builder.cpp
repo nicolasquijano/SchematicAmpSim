@@ -530,37 +530,47 @@ TEST_CASE("sampled block combinations build and converge or are refused with a r
         stacks{"marshall", "fender", "vox", "hiwatt", "baxandall"}, masters{"volume", "none"}, pis{"longtail", "cathodyne"},
         powers{"el34x4", "el34x2", "6l6gcx2", "6l6gcx4", "el84x2", "el84x4", "6v6x2", "kt88x2", "kt88x4"};
     // A fixed seed and std::mt19937 (its sequence is fixed by the standard): the same 60 recipes on every machine. The first 18 pair every
-    // phase inverter with every power block; stack and gain-stage count run through all 25 pairs; the rest is drawn.
+    // phase inverter with every power block; stack and gain-stage count (1 to 3: every gain variant has a gain pot, and the builder takes
+    // at most three) run through all 15 pairs; the rest is drawn. None of them may be refused: a refusal here is a regression.
     std::mt19937 rng(20261201u);
     auto pick = [&](const std::vector<std::string>& v) { return v[rng() % v.size()]; };
-    int built = 0, refused = 0;
+    std::set<std::pair<std::string, std::string>> pairs;
     for (int i = 0; i < 60; ++i) {
         std::vector<std::pair<std::string, std::string>> blocks{{"input", pick(inputs)}};
-        const int stages = 1 + (i / 5) % 5;
+        const int stages = 1 + (i / 5) % 3;
         const int follower = rng() % 3 == 0 ? int(rng() % stages) : -1;  // a cathode follower after this gain stage, in one recipe of three
         for (int g = 0; g < stages; ++g) {
             blocks.push_back({"gain", pick(gains)});
             if (g == follower) blocks.push_back({"follower", "cf"});
         }
+        const std::string pi = i < 18 ? pis[std::size_t(i) % 2] : pick(pis), power = i < 18 ? powers[std::size_t(i) / 2] : pick(powers);
         blocks.push_back({"stack", stacks[std::size_t(i) % stacks.size()]});
         blocks.push_back({"master", pick(masters)});
-        blocks.push_back({"pi", i < 18 ? pis[std::size_t(i) % 2] : pick(pis)});
-        blocks.push_back({"power", i < 18 ? powers[std::size_t(i) / 2] : pick(powers)});
+        blocks.push_back({"pi", pi});
+        blocks.push_back({"power", power});
 
-        const AmpRecipe r = recipeOf(cat, "Sweep " + std::to_string(i), blocks);
-        const AmpBuildResult result = buildAmp(r, cat);
+        const AmpBuildResult result = buildAmp(recipeOf(cat, "Sweep " + std::to_string(i), blocks), cat);
         INFO("recipe " << i << ": " << describe(blocks));
-        if (!result.ok) {
-            INFO("refused: " << result.error);
-            CHECK(!result.error.empty());
-            ++refused;
-            continue;
-        }
-        ++built;
+        INFO("refused: " << result.error);
+        REQUIRE(result.ok);
         converges(loadBuiltAmp(result), 0.1, 0.25);
+        pairs.insert({pi, power});
     }
-    INFO(built << " built, " << refused << " refused");
-    CHECK(built >= 30);
+    CHECK(pairs.size() == pis.size() * powers.size());
+
+    // Refused with a reason: four and five gain stages are one gain pot too many for the plugin's three gain slots, and the error says so.
+    for (int stages : {4, 5}) {
+        std::vector<std::pair<std::string, std::string>> blocks{{"input", "high"}};
+        for (int g = 0; g < stages; ++g) blocks.push_back({"gain", gains[std::size_t(g) % gains.size()]});
+        for (const auto& b : std::vector<std::pair<std::string, std::string>>{
+                 {"stack", "marshall"}, {"master", "volume"}, {"pi", "longtail"}, {"power", "el34x4"}})
+            blocks.push_back(b);
+        const AmpBuildResult result = buildAmp(recipeOf(cat, "Too many gain stages", blocks), cat);
+        INFO(describe(blocks));
+        INFO(result.error);
+        CHECK_FALSE(result.ok);
+        CHECK(result.error.find(std::to_string(stages) + " gain pots: at most three") != std::string::npos);
+    }
 
     // The clipping diodes behind another gain stage, driven hard (0.3 V): they conduct (their node is held well below the block input) and every
     // netlist still solves.

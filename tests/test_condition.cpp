@@ -2,8 +2,11 @@
 #include <catch2/catch_test_macros.hpp>
 #include <cmath>
 #include <set>
+#include <string>
+#include <utility>
 #include <vector>
 
+#include "sas/amp_builder.h"
 #include "sas/chain.h"
 #include "sas/condition.h"
 #include "sas/embedded_amps.h"
@@ -78,6 +81,38 @@ TEST_CASE("another output tube keeps the same share of its dissipation rating") 
             const double want = stock * def.power.tubes[k].pmaxW / def.power.tubes[0].pmaxW;
             const double got = idleOf(applyCondition(def, {int(k), 0, 0}));
             INFO(id << " " << def.power.tubes[k].name << " wants " << want << " mA, gets " << got);
+            CHECK(got == Catch::Approx(want).epsilon(0.05));
+        }
+    }
+}
+
+TEST_CASE("every power block's other output tubes keep the same share of their dissipation rating") {
+    // The amp builder's power blocks (blocks/power/), each in a small built amp as `sas_bias_cal --block` fits them (tools/bias_cal.cpp's
+    // blockAmp; repeated here so the engine needs no helper for it): their bias_scale entries must still match the netlist.
+    const BlockCatalogue& cat = embeddedBlocks();
+    const auto powers = cat.variants("power");
+    REQUIRE(powers.size() >= 9);
+    for (const auto* power : powers) {
+        AmpRecipe r;
+        r.id = "6f1c2d4e-0000-4000-8000-0000000000bd";
+        r.name = "Bias of " + power->id;
+        int n = 1;
+        for (const auto& [kind, id] : std::vector<std::pair<std::string, std::string>>{
+                 {"input", "high"}, {"gain", "normal"}, {"stack", "marshall"}, {"master", "volume"}, {"pi", "longtail"}, {"power", power->id}}) {
+            const BlockVariantDef* v = cat.find(kind, id, 0);
+            REQUIRE(v != nullptr);
+            r.blocks.push_back({"B" + std::to_string(n++), kind, id, v->version});
+        }
+        const AmpBuildResult built = buildAmp(r, cat);
+        INFO(power->id << ": " << built.error);
+        REQUIRE(built.ok);
+        const AmpDef def = loadBuiltAmp(built);
+        const double stock = idleOf(def);
+        CHECK(stock > 15.0);
+        for (std::size_t k = 1; k < def.power.tubes.size(); ++k) {
+            const double want = stock * def.power.tubes[k].pmaxW / def.power.tubes[0].pmaxW;
+            const double got = idleOf(applyCondition(def, {int(k), 0, 0}));
+            INFO(power->id << " " << def.power.tubes[k].name << " wants " << want << " mA, gets " << got);
             CHECK(got == Catch::Approx(want).epsilon(0.05));
         }
     }
