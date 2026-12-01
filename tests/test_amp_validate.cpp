@@ -41,7 +41,7 @@ std::vector<std::string> builtGainKnobs(const AmpDef& def) {
     return v;
 }
 
-AmpDef buildRecipe(const std::vector<std::pair<std::string, std::string>>& blocks) {
+AmpDef buildRecipe(const std::vector<std::pair<std::string, std::string>>& blocks, bool monolithic = false) {
     const BlockCatalogue& cat = embeddedBlocks();
     AmpRecipe r;
     r.id = "6f1c2d4e-0000-4000-8000-000000000105";
@@ -55,7 +55,7 @@ AmpDef buildRecipe(const std::vector<std::pair<std::string, std::string>>& block
         const std::string prefix = kind == "input" ? "I" : kind == "gain" ? "G" : kind == "stack" ? "S" : kind == "master" ? "M" : kind == "pi" ? "PI" : kind == "power" ? "P" : "F";
         r.blocks.push_back({prefix + std::to_string(++count[prefix]), kind, id, v->version});
     }
-    const AmpBuildResult b = buildAmp(r, cat);
+    const AmpBuildResult b = buildAmp(r, cat, monolithic);
     INFO(b.error);
     REQUIRE(b.ok);
     return loadBuiltAmp(b);
@@ -103,6 +103,8 @@ TEST_CASE("every factory amp passes validation", "[slow]") {
         CHECK(r.probeFullScales.size() == def.probes.size());
         // The level method agrees with the factory levelling where the amp was levelled at the reference.
         if (!byPeak.count(id)) CHECK(std::abs(r.outputDb - def.outputDb) < 1.0);
+        // Every factory amp sits inside the trim a built amp may take (the backstop against dead amps).
+        CHECK(r.outputDb < 45.0);
         ++checked;
     }
     CHECK(checked >= 30);
@@ -145,13 +147,13 @@ TEST_CASE("a stage with no plate load is refused with a reason") {
 TEST_CASE("level matching puts a built amp at the reference") {
     // The reference of the loudness test: the first factory amp, jack 0, with its own trim.
     const double reference = chainLevelDb(loadEmbeddedAmp(embeddedAmpIds().front()));
-    // A quiet amp (one gain stage, the Fender stack, the cathodyne: about 30 dB under the others) is levelled, not refused.
-    AmpDef def = buildRecipe({{"input", "high"}, {"gain", "normal"}, {"stack", "fender"}, {"master", "volume"}, {"pi", "cathodyne"}, {"power", "el34x4"}});
+    // Two normal gain stages, the Marshall stack and the long-tail inverter: about 29 dB under the factory amps, and levelled.
+    AmpDef def = buildRecipe({{"input", "high"}, {"gain", "normal"}, {"gain", "normal"}, {"stack", "marshall"}, {"master", "volume"}, {"pi", "longtail"}, {"power", "el34x4"}});
     const double raw = chainLevelDb(def);
     const ValidationResult r = validateAmp(def, builtGainKnobs(def));
     std::string why;
     for (const auto& s : r.reasons) why += "\n  " + s;
-    INFO("reference " << reference << " dB, built amp " << raw << " dB, output_db " << r.outputDb << why);
+    INFO("reference "<< reference << " dB, built amp " << raw << " dB, output_db " << r.outputDb << why);
     CHECK(r.ok);
     const double expected = reference - raw;
     CHECK(std::abs(r.outputDb - expected) < 0.5);
@@ -160,4 +162,30 @@ TEST_CASE("level matching puts a built amp at the reference") {
     CHECK(def.outputDb == r.outputDb);
     for (std::size_t i = 0; i < def.probes.size(); ++i) CHECK(def.probes[i].fullScale == r.probeFullScales[i]);
     CHECK(std::abs(chainLevelDb(def) - reference) < 0.5);
+}
+
+TEST_CASE("an amp too quiet for its hum is refused") {
+    // One gain stage, the Fender stack and the cathodyne: about 77 dB under the reference, so its supply hum would play far too loud once
+    // levelled.
+    const AmpDef def = buildRecipe({{"input", "high"}, {"gain", "normal"}, {"stack", "fender"}, {"master", "volume"}, {"pi", "cathodyne"}, {"power", "el34x4"}});
+    const ValidationResult r = validateAmp(def, builtGainKnobs(def));
+    std::string why;
+    for (const auto& s : r.reasons) why += "\n  " + s;
+    INFO("output_db "<< r.outputDb << why);
+    CHECK_FALSE(r.ok);
+    CHECK(why.find("too quiet for its hum: use a hotter gain stage or a long-tail inverter") != std::string::npos);
+}
+
+TEST_CASE("an amp that squeals once it has been played is refused") {
+    // Positive feedback from the second gain stage's output back to the first grid (a monolithic build, so the two stages share a netlist),
+    // tuned so the loop gain is only just over 1 with both gain pots at 0.8: from rest the oscillation grows so slowly that 2 s of silence
+    // stay quiet (108M still starts within 2 s, 111M never oscillates), but once a note has played it holds at volts.
+    AmpDef def = buildRecipe({{"input", "high"}, {"gain", "normal"}, {"gain", "normal"}, {"stack", "marshall"}, {"master", "volume"}, {"pi", "longtail"}, {"power", "el34x4"}}, true);
+    def.preamp.netlistText += "\nR RFB G2_c G1_in 110M\n";
+    const ValidationResult r = validateAmp(def, builtGainKnobs(def));
+    std::string why;
+    for (const auto& s : r.reasons) why += "\n  " + s;
+    INFO(why);
+    CHECK_FALSE(r.ok);
+    CHECK(why.find("squeals after a note") != std::string::npos);
 }

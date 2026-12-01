@@ -7,7 +7,6 @@
 #include <map>
 #include <memory>
 #include <sstream>
-#include <tuple>
 
 #include "sas/amp.h"
 #include "sas/cab.h"
@@ -21,10 +20,11 @@ namespace {
 constexpr double kHostFs = 48000.0;  // the amp runs at twice this, as in the chain's Normal quality
 constexpr double kPi = 3.14159265358979;
 
-// The thresholds, calibrated on the factory amps (the test "every factory amp passes validation"; measured 2026-12-01):
-// The largest speaker voltage (untrimmed) that 2 s of silence may reach in their last second (the first holds the power-up or the knob
-// move). The factory amps' worst is 0.096 V (German Fireball with every gain pot at 0.8; then JTM45 0.087 V, Bassbreaker 0.061 V, the
-// rest under 0.03 V): 0.2 V leaves 6.4 dB over it. A squealing or motorboating amp swings volts.
+// The thresholds, calibrated on the factory amps (the test "every factory amp passes validation"; measured 2026-12-01, the numbers are in
+// .superpowers/sdd/2026-12-01-amp-builder/task-5-report.md):
+// The largest speaker voltage (untrimmed) that silence may still reach in the last second of 2 s (the first holds the power-up or the
+// kick). The factory amps' worst that does not die away is 0.10 V (German Fireball after the kick with every gain pot at 0.8: its hum;
+// then JTM45 0.087 V, Bassbreaker 0.061 V at the defaults): 0.2 V leaves 6 dB over it. A squealing or motorboating amp swings volts.
 constexpr double kSilenceFloorVolts = 0.2;
 // A gain stage's plate idles inside this part of the preamp rail: near 0 the tube is saturated (no plate load, a shorted cathode), near
 // the rail it is cut off. The factory amps' gain plates idle at 28 % (SVT V3B) to 92 % (Super Lead V2B) of it.
@@ -33,10 +33,21 @@ constexpr double kPlateMinFraction = 0.05, kPlateMaxFraction = 0.95;
 // three-sine 0.1 V guitar signal; rms of the chain's output over the second half, dB re digital full scale). The test "level matching puts
 // a built amp at the reference" measures it again through the chain.
 constexpr double kReferenceLevelDb = -6.4486;
+// The hum as it will be heard: the peak of the silence at the default knobs through the chain's output path (volts / 100, the cab
+// filter) times the amp's trim, in digital full scale. The factory amps' worst is 0.00126 (Bassbreaker; then JTM45 0.00090, Twin
+// 0.00045, the rest under 0.0003): 0.0026 (-52 dBFS) leaves 6.3 dB over it. A quiet built amp lifted by a big trim fails here.
+constexpr double kTrimmedHumFloor = 0.0026;
+// The most trim a built amp may take: a backstop against a dead amp (an open coupling cap gives an output near zero and a trim of
+// hundreds of dB). The factory amps need at most 28.8 dB (Jazz Clean 120; British Dual 100 24.4 dB).
+constexpr double kMaxOutputDb = 45.0;
+// After a kick (a burst of the hot signal) with every gain pot at 0.8, what is left over kSilenceFloorVolts must die away: the peak of
+// the last 0.5 s of the silence must be under this fraction of the 0.5 s before it. A squeal holds or grows (1.0 to 1.14 measured); a
+// reverb tail decays (Deluxe Reverb and Twin: 0.378, the only factory amps over the floor after the kick): 0.8 leaves 6.5 dB over them.
+constexpr double kHoldRatio = 0.8;
 
 constexpr double kHotVolts = 0.3, kHotHz = 220.0;
 constexpr double kGridPositions[] = {0.2, 0.5, 0.8};
-constexpr double kRampSeconds = 0.04, kGridSeconds = 0.15, kSilenceSeconds = 2.0;
+constexpr double kRampSeconds = 0.04, kGridSeconds = 0.15, kSilenceSeconds = 2.0, kKickSeconds = 0.05;
 
 double db(double x) { return 20.0 * std::log10(std::max(x, 1e-30)); }
 
@@ -132,8 +143,10 @@ public:
     double step(double vin) {
         const double v = os_.process(float(vin), [&](float s) { return float(amp_.process(double(s) * comp_)); });
         if (!std::isfinite(v)) finite_ = false;
+        last_ = v;
         return v;
     }
+    double lastVolts() const { return last_; }  // the speaker volts of the last step
     // The same through the chain's output path at trim 0 (volts / 100, then the cab filter): what the loudness test measures.
     double stepOut(double vin) { return double(cab_.process(float(step(vin) / 100.0))); }
     bool finite() const { return finite_; }
@@ -159,7 +172,7 @@ private:
     FullAmp amp_;
     Oversampler os_{1};
     CabFilter cab_;
-    double comp_ = 1.0;
+    double comp_ = 1.0, last_ = 0.0;
     std::vector<double> knobs_, powerKnobs_;
     bool finite_ = true;
 };
@@ -228,9 +241,14 @@ ValidationResult validateAmp(const AmpDef& def, const std::vector<std::string>& 
     for (const auto& n : knobGainNames)
         for (std::size_t k = 0; k < def.preamp.knobs.size(); ++k)
             if (def.preamp.knobs[k].name == n && std::find(gains.begin(), gains.end(), k) == gains.end()) gains.push_back(k);
+    // The grid's other knobs: the tone knobs (bass, middle, treble) and every master at 0.5, the rest at their defaults.
     std::vector<double> base = bench->knobs();
-    for (std::size_t k = 0; k < def.preamp.knobs.size(); ++k)
-        if (def.preamp.knobs[k].name == "master") base[k] = 0.5;
+    for (std::size_t k = 0; k < def.preamp.knobs.size(); ++k) {
+        const std::string& n = def.preamp.knobs[k].name;
+        if (std::find(gains.begin(), gains.end(), k) == gains.end() &&
+            (n == "bass" || n == "middle" || n == "treble" || n.find("master") != std::string::npos))
+            base[k] = 0.5;
+    }
     const std::vector<double> defaults = bench->knobs();
 
     const std::size_t nProbes = amp.pre().probeCount();
@@ -240,19 +258,25 @@ ValidationResult validateAmp(const AmpDef& def, const std::vector<std::string>& 
         for (std::size_t i = 0; i < nProbes; ++i) v.push_back(amp.pre().takeProbePeak(i));
         return v;
     };
-    auto silent = [] { return 0.0; };
 
-    // 2 s of silence: the largest speaker volts in the last second (the first one holds the power-up and the tail of what played before).
-    auto silence = [&](std::vector<double>& probePeaks) {
+    // 2 s of silence: the largest speaker volts in the last second (the first holds the power-up, a knob move or a kick) and in its two
+    // halves (`before`: 1 to 1.5 s, `last`: 1.5 to 2 s), the largest output through the chain's output path at trim 0 (volts / 100, the
+    // cab filter) in the last second, and each probe's swing in the last 0.5 s.
+    struct Silence { double peak = 0, before = 0, last = 0, out = 0; std::vector<double> probes; };
+    auto silence = [&] {
+        Silence s;
         const std::size_t n = std::size_t(kSilenceSeconds * kHostFs);
-        double peak = 0;
         for (std::size_t i = 0; i < n; ++i) {
-            if (i == n / 2) clearProbes();
-            const double v = bench->step(0.0);
-            if (i >= n / 2) peak = std::max(peak, std::abs(v));
+            if (i == 3 * n / 4) clearProbes();
+            const double o = bench->stepOut(0.0), v = bench->lastVolts();
+            if (i < n / 2) continue;
+            s.peak = std::max(s.peak, std::abs(v));
+            s.out = std::max(s.out, std::abs(o));
+            double& half = i < 3 * n / 4 ? s.before : s.last;
+            half = std::max(half, std::abs(v));
         }
-        probePeaks = readProbes();
-        return peak;
+        s.probes = readProbes();
+        return s;
     };
 
     struct Failure { std::string where; std::uint64_t count = 0; };
@@ -271,26 +295,14 @@ ValidationResult validateAmp(const AmpDef& def, const std::vector<std::string>& 
         return s.empty() ? std::string("the default knobs") : s;
     };
 
-    // 1. Silence at the default knobs; the plates' idle.
+    // 1. Silence at the default knobs: the amp's own noise (hum) at the setting the trim is for; the plates' idle.
     auto f0 = failuresByStage(amp);
-    std::vector<double> silentProbes;
-    const double silenceDefaults = silence(silentProbes);
+    const Silence quiet = silence();
     countFailures(f0, "with no input");
     const double rail = amp.power().railX();
     for (auto& p : plates) p.idle = amp.pre().solver(p.stage).voltage(p.node);
 
-    // 2. Silence with every gain pot at 0.8 (before any signal has played: what is left is the amp's own, not the tail of a hot note in
-    // a reverb tank or a supply recovering), then back to the defaults.
-    std::vector<double> loud = base;
-    for (std::size_t g : gains) loud[g] = kGridPositions[std::size(kGridPositions) - 1];
-    f0 = failuresByStage(amp);
-    bench->ramp(loud, silent);
-    std::vector<double> silentLoudProbes;
-    const double silenceLoud = silence(silentLoudProbes);
-    bench->ramp(defaults, silent);
-    countFailures(f0, "with no input");
-
-    // 3. The level at the reference input (the loudness test's signal and measure).
+    // 2. The level at the reference input (the loudness test's signal and measure).
     f0 = failuresByStage(amp);
     double acc = 0;
     {
@@ -305,7 +317,7 @@ ValidationResult validateAmp(const AmpDef& def, const std::vector<std::string>& 
     }
     countFailures(f0, "at the reference input");
 
-    // 4. The probes' full scales from a hot signal at the default knobs (as the [.calibrate] test and gen_circuits.py --calibrate): the
+    // 3. The probes' full scales from a hot signal at the default knobs (as the [.calibrate] test and gen_circuits.py --calibrate): the
     // swing of the second 0.3 s at 0.35 of full scale; a stage that hardly swings (under 0.5 V) keeps its full scale.
     f0 = failuresByStage(amp);
     Sine hot(kHotVolts, kHotHz);
@@ -324,7 +336,7 @@ ValidationResult validateAmp(const AmpDef& def, const std::vector<std::string>& 
     }
     countFailures(f0, "with " + describe(defaults) + " at " + fmt(kHotVolts) + " V");
 
-    // 5. The hot signal at every grid position (every combination of the gain pots at 0.2 / 0.5 / 0.8).
+    // 4. The hot signal at every grid position (every combination of the gain pots at 0.2 / 0.5 / 0.8).
     std::vector<std::size_t> at(gains.size(), 0);
     for (;;) {
         std::vector<double> k = base;
@@ -338,27 +350,45 @@ ValidationResult validateAmp(const AmpDef& def, const std::vector<std::string>& 
         if (g == at.size()) break;
     }
 
+    // 5. A kick, then silence, with every gain pot at 0.8: the hot signal goes on through the knob move and kKickSeconds more, then 2 s of
+    // nothing. An unstable loop that the power-up alone does not start is started here; what is left must die away.
+    std::vector<double> loud = base;
+    for (std::size_t g : gains) loud[g] = kGridPositions[std::size(kGridPositions) - 1];
+    f0 = failuresByStage(amp);
+    bench->ramp(loud, hot);
+    for (std::size_t i = 0, n = std::size_t(kKickSeconds * kHostFs); i < n; ++i) bench->step(hot());
+    const Silence kicked = silence();
+    countFailures(f0, "with no input");
+
     // The reasons.
     if (!bench->finite()) r.reasons.push_back("the output is not a number: the circuit does not solve");
     for (std::size_t i = 0; i < failures.size(); ++i)
         if (failures[i].count > 0)
             r.reasons.push_back(stageName(i) + " does not solve " + failures[i].where + " (" +
                                 std::to_string(failures[i].count) + " failed samples): try a cold stage or fewer stages");
-    for (const auto& [peak, probes, when] : {std::tuple{silenceDefaults, &silentProbes, std::string("at the default knobs")},
-                                              std::tuple{silenceLoud, &silentLoudProbes, "with " + describe(loud)}}) {
-        if (peak <= kSilenceFloorVolts) continue;
-        // The first stage (in signal order) that swings with no input as much as a tenth of its swing with the hot signal.
-        std::string where;
-        for (std::size_t i = 0; i < def.probes.size() && i < probes->size() && i < hotProbes.size(); ++i)
-            if ((*probes)[i] > 1e-3 && (*probes)[i] > 0.1 * hotProbes[i]) {
-                where = "stage " + def.probes[i].label;
+    // The first stage (in signal order) that swings with no input as much as a tenth of its swing with the hot signal.
+    auto squealer = [&](const Silence& s) {
+        for (std::size_t i = 0; i < def.probes.size() && i < s.probes.size() && i < hotProbes.size(); ++i)
+            if (s.probes[i] > 1e-3 && s.probes[i] > 0.1 * hotProbes[i]) {
+                std::string where = "stage " + def.probes[i].label;
                 for (const auto& p : plates)
                     if (p.label.rfind(def.probes[i].label + " (", 0) == 0) where = "stage " + p.label;
-                break;
+                return where;
             }
-        r.reasons.push_back((where.empty() ? std::string("the amp") : where) + " squeals with no input " + when + " (" + fmt(peak) +
+        return std::string("the amp");
+    };
+    if (quiet.peak > kSilenceFloorVolts)
+        r.reasons.push_back(squealer(quiet) + " squeals with no input at the default knobs (" + fmt(quiet.peak) +
                             " V at the speaker, the limit is " + fmt(kSilenceFloorVolts) + " V): try a cold stage or fewer stages");
-    }
+    if (kicked.last > kSilenceFloorVolts && kicked.last > kHoldRatio * kicked.before)
+        r.reasons.push_back(squealer(kicked) + " squeals after a note with " + describe(loud) + " (" + fmt(kicked.last) +
+                            " V at the speaker 2 s later, and not dying away): try a cold stage or fewer stages");
+    // Too quiet: the trim it needs is over the backstop, or it would lift the amp's hum over the floor.
+    const double trimmedHum = quiet.out * std::pow(10.0, std::min(r.outputDb, 200.0) / 20.0);
+    if (r.outputDb > kMaxOutputDb || trimmedHum > kTrimmedHumFloor)
+        r.reasons.push_back("too quiet for its hum: use a hotter gain stage or a long-tail inverter (it needs " + fmt(r.outputDb) +
+                            " dB of level, the limit is " + fmt(kMaxOutputDb) + " dB; its hum would play at " + fmt(trimmedHum) +
+                            " of full scale, the limit is " + fmt(kTrimmedHumFloor) + ")");
     for (const auto& p : plates) {
         const double f = p.idle / rail;
         if (f < kPlateMinFraction)
