@@ -8,10 +8,12 @@
 #include <atomic>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
 #include "RackState.h"
+#include "UserAmps.h"
 #include "sas/amp_def.h"
 #include "sas/chain.h"
 #include "sas/boost.h"
@@ -439,8 +441,24 @@ public:
     MultiAlignInfo multiAlignInfo(int slot) const;
     float multiWeightShown(int slot) const { return slot >= 0 && slot < kMultiSlots ? multiShown_[slot].load() : 0.0f; }
 
-    // Amps available in this build (sorted by id) and the one the "amp" parameter selects.
+    // Amps available in this build (the factory amps in their order, then the user slots) and the one the "amp" parameter selects.
+    // Message thread: the amp of a user slot is replaced there (takeFinishedUserAmps).
     const std::vector<sas::AmpDef>& amps() const { return defs_; }
+    // The user slots ("User amp 1" .. "User amp 8" at the end of the "amp" choice list): each holds a recipe of the amp builder (project state).
+    // setUserRecipe builds and validates it on a background thread; the slot plays the last version that passed (an empty slot, or one whose
+    // first recipe failed, plays UserAmps::emptySlotDef). Message-thread calls.
+    static constexpr int kUserSlots = UserAmps::kSlots;
+    int userSlotFirst() const { return factoryAmps_; }  // index of "User amp 1" in amps(); == the factory amp count
+    bool isUserAmp(int amp) const { return amp >= factoryAmps_ && amp < factoryAmps_ + kUserSlots; }
+    void setUserRecipe(int slot, const sas::AmpRecipe& r);
+    std::optional<sas::AmpRecipe> userRecipe(int slot) const { return userAmps_->recipe(slot); }
+    using UserAmpStatus = ::UserAmpStatus;
+    UserAmpStatus userAmpStatus(int slot) const { return userAmps_->status(slot); }
+    // The Circuit page's drawings of the amp the slot plays.
+    sas::AmpDrawings userAmpDrawings(int slot) const { return userAmps_->drawings(slot); }
+    // Puts the amps whose build finished into their slots (status Ready or Failed). The async update does it as soon as a build finishes; a
+    // test, which has no message loop, calls it itself.
+    void takeFinishedUserAmps();
     int selectedAmpIndex(int instance = 0) const;
     // The amp whose circuits are processing audio right now (differs from the selection while a
     // new amp is being built).
@@ -554,7 +572,16 @@ private:
     void restoreParts(const juce::ValueTree& tree);
 
 
+    // The factory amps, then one per user slot. The amp of a user slot is replaced on the message thread under defsLock_; the chain builder
+    // copies a def under it and the audio thread only tries it (readSettings keeps the last settings for a block when it is taken).
     std::vector<sas::AmpDef> defs_;
+    mutable juce::CriticalSection defsLock_;
+    int factoryAmps_ = 0;
+    sas::AmpDef ampDef(int amp) const;  // a copy, under defsLock_ (any thread but the audio thread)
+    std::unique_ptr<UserAmps> userAmps_;
+    void installUserAmp(int slot, sas::AmpDef def, const std::map<std::string, double>& partFactors);
+    void clearUserSlot(int slot);
+    void restoreUserAmps(const juce::ValueTree& tree);
 
     // Per amp: the APVTS value behind each preamp knob (nullptr = the knob's default) and presence.
     struct AmpParams {
@@ -563,7 +590,8 @@ private:
         std::atomic<float>* presence = nullptr;
         std::atomic<float>* vibSpeed = nullptr;
     };
-    std::array<std::vector<AmpParams>, 2> ampParams_;  // per instance of the amp, then per amp of the list
+    std::array<std::vector<AmpParams>, 2> ampParams_;  // per instance of the amp, then per amp of the list; a user slot's under defsLock_
+    AmpParams makeAmpParams(const sas::AmpDef& def, int instance);
 
     // One per amp of the rack (the second plays only while there is a parallel): the circuits being played, and the next ones, which are built off
     // the audio thread and swapped in between blocks.

@@ -45,6 +45,8 @@ target_sources(SchematicAmpSim PRIVATE
   ProcessorMulti.cpp
   MultiPanel.cpp
   ProcessorState.cpp
+  UserAmps.cpp
+  UserAmps.h
   ProcessorCommon.h
   PluginProcessor.h
   AmpFace.cpp

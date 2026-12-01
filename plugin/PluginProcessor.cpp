@@ -5,6 +5,8 @@ Layout SasProcessor::createLayout(const std::vector<sas::AmpDef>& defs) {
     Layout l;
     juce::StringArray ampNames;
     for (const auto& d : defs) ampNames.add(d.name);
+    // The user slots, once, after the factory amps (a choice list only grows at its end; which amp a slot holds is project state).
+    for (int s = 0; s < kUserSlots; ++s) ampNames.add("User amp " + juce::String(s + 1));
     l.add(std::make_unique<juce::AudioParameterChoice>(juce::ParameterID{ids::amp, kVersion}, "Amp", ampNames, 0));
     l.add(knob(ids::volume, "Preamp Volume", 6.0f));
     l.add(knob(ids::volume2, "Preamp Volume II", 5.0f));
@@ -158,7 +160,7 @@ public:
             try {
                 sas::Condition cond = keyCondition(key);
                 cond.parts = owner_.partFactors(amp);
-                auto* built = new sas::Chain(sas::applyCondition(owner_.defs_[std::size_t(amp)], cond), owner_.sampleRate_);
+                auto* built = new sas::Chain(sas::applyCondition(owner_.ampDef(amp), cond), owner_.sampleRate_);
                 runner_.readyKey.store(key);
                 delete runner_.ready.exchange(built);  // replaces a build nobody picked up
             } catch (const std::exception&) {
@@ -185,16 +187,19 @@ int SasProcessor::selectedAmpIndex(int instance) const {
 }
 
 sas::Condition SasProcessor::wantedCondition(int instance, bool withParts) const {
-    const auto& def = defs_[std::size_t(selectedAmpIndex(instance))];
+    const int amp = selectedAmpIndex(instance);
     sas::Condition c;
-    if (withParts) c.parts = partFactors(selectedAmpIndex(instance));
-    const int tubes = int(def.power.tubes.size());
-// The parameter holds a tube TYPE, not a position: every amp lists its tubes in its own order (stock first), so a position picked on
-    // one amp would mean another tube on the next. An amp that does not offer the type keeps its own tubes.
+    if (withParts) c.parts = partFactors(amp);
+    // The parameter holds a tube TYPE, not a position: every amp lists its tubes in its own order (stock first), so a position picked on
+    // one amp would mean another tube on the next. An amp that does not offer the type keeps its own tubes. A user amp's tube is its power
+    // block's: the parameter does not apply (and its def is not read here, so the audio thread never reads a slot being replaced).
     c.tube = 0;
-    if (const int type = juce::jlimit(0, 3, int(ampValue(instance, ids::tube) + 0.5)); type > 0 && tubes > 1)
-        for (int k = 0; k < tubes; ++k)
+    if (const int type = juce::jlimit(0, 3, int(ampValue(instance, ids::tube) + 0.5)); type > 0 && !isUserAmp(amp)) {
+        const auto& def = defs_[std::size_t(amp)];
+        const int tubes = int(def.power.tubes.size());
+        for (int k = 0; k < tubes && tubes > 1; ++k)
             if (def.power.tubes[std::size_t(k)].name == ids::tubeTypes[type]) c.tube = k;
+    }
     c.wear = juce::jlimit(0, 10, int(ampValue(instance, ids::wear) + 0.5));
     c.unit = juce::jlimit(0, 9, int(ampValue(instance, ids::unit) + 0.5));
     return c;
@@ -265,10 +270,12 @@ void SasProcessor::clearPartFactors(int amp) {
 }
 
 void SasProcessor::restoreParts(const juce::ValueTree& tree) {
+    // The factory amps' edits; a user slot's are in its recipe (restoreUserAmps), and stay as they are here.
+    const std::size_t factory = std::size_t(userSlotFirst());
     std::vector<std::map<std::string, double>> fresh(defs_.size());
     if (const auto node = tree.getChildWithName("PARTS"); node.isValid())
         for (const auto amp : node)
-            for (std::size_t i = 0; i < defs_.size(); ++i)
+            for (std::size_t i = 0; i < factory; ++i)
                 if (defs_[i].id == amp["id"].toString().toStdString())
                     for (const auto part : amp) {
                         const double f = double(part["f"]);
@@ -277,6 +284,7 @@ void SasProcessor::restoreParts(const juce::ValueTree& tree) {
     bool changed[kMaxAmps] = {};
     {
         const juce::ScopedLock lock(partsLock_);
+        for (std::size_t i = factory; i < defs_.size(); ++i) fresh[i] = parts_[i];
         for (std::size_t i = 0; i < defs_.size(); ++i) changed[i] = parts_[i] != fresh[i];
         parts_ = std::move(fresh);
     }
@@ -308,6 +316,55 @@ void SasProcessor::swapInBuiltChain(int instance) {
     latencyReported_ = -1;
 }
 
+SasProcessor::AmpParams SasProcessor::makeAmpParams(const sas::AmpDef& def, int instance) {
+    AmpParams ap;
+    ap.knobs.assign(def.preamp.knobs.size(), nullptr);
+    ap.powerKnobs.assign(def.power.knobs.size(), nullptr);
+    auto find = [&](const std::string& base) { return apvts.getRawParameterValue(RackState::paramId(base.c_str(), instance)); };
+    for (const auto& u : def.ui) {
+        if (u.param == ids::presence) ap.presence = find(u.param);
+        if (u.param == ids::vibSpeed) ap.vibSpeed = find(u.param);
+        if (!u.knob.empty()) ap.knobs[def.knobIndex(u.knob)] = find(u.param);
+        if (!u.powerKnob.empty()) ap.powerKnobs[def.powerKnobIndex(u.powerKnob)] = find(u.param);
+    }
+    if (!ap.presence) ap.presence = find(ids::presence);
+    if (!ap.vibSpeed) ap.vibSpeed = find(ids::vibSpeed);
+    return ap;
+}
+
+sas::AmpDef SasProcessor::ampDef(int amp) const {
+    const juce::ScopedLock lock(defsLock_);
+    return defs_[std::size_t(amp)];
+}
+
+// ------------------------------------------------------------------ user slots
+
+void SasProcessor::setUserRecipe(int slot, const sas::AmpRecipe& r) { userAmps_->set(slot, r); }
+
+void SasProcessor::takeFinishedUserAmps() {
+    for (auto& passed : userAmps_->takeFinished()) installUserAmp(passed.slot, std::move(passed.def), passed.partFactors);
+}
+
+void SasProcessor::installUserAmp(int slot, sas::AmpDef def, const std::map<std::string, double>& partFactors) {
+    if (slot < 0 || slot >= kUserSlots) return;
+    const std::size_t amp = std::size_t(userSlotFirst() + slot);
+    AmpParams first = makeAmpParams(def, 0), second = makeAmpParams(def, 1);
+    {
+        const juce::ScopedLock lock(defsLock_);
+        defs_[amp] = std::move(def);
+        ampParams_[0][amp] = std::move(first);
+        ampParams_[1][amp] = std::move(second);
+    }
+    setPartFactors(int(amp), partFactors);
+    partsRev_[amp].fetch_add(1);  // a new key, so the slot's circuits are built again from the new def
+}
+
+void SasProcessor::clearUserSlot(int slot) {
+    if (userAmps_->status(slot).state == UserAmpStatus::State::Empty) return;  // it already plays the empty slot's amp
+    userAmps_->clear(slot);
+    installUserAmp(slot, UserAmps::emptySlotDef(slot), {});
+}
+
 // ------------------------------------------------------------------ lifecycle
 
 SasProcessor::SasProcessor()
@@ -320,27 +377,16 @@ SasProcessor::SasProcessor()
                 return defs;
             }())) {
     for (const auto& id : sas::embeddedAmpIds(true)) defs_.push_back(sas::loadEmbeddedAmp(id));
+    factoryAmps_ = int(defs_.size());
+    for (int s = 0; s < kUserSlots; ++s) defs_.push_back(UserAmps::emptySlotDef(s));
     // The chain key (makeKey) and partsRev_ hold up to kMaxAmps amps: past that the key would name another amp.
     if (defs_.size() > std::size_t(kMaxAmps)) throw std::runtime_error("more amps than the chain key can name: raise kAmpBits");
     parts_.resize(defs_.size());
 
     // Resolve, per instance of the amp and per amp, which parameter drives each of its knobs (via its "ui" block).
     for (int inst = 0; inst < 2; ++inst)
-        for (const auto& def : defs_) {
-            AmpParams ap;
-            ap.knobs.assign(def.preamp.knobs.size(), nullptr);
-            ap.powerKnobs.assign(def.power.knobs.size(), nullptr);
-            auto find = [&](const std::string& base) { return apvts.getRawParameterValue(RackState::paramId(base.c_str(), inst)); };
-            for (const auto& u : def.ui) {
-                if (u.param == ids::presence) ap.presence = find(u.param);
-                if (u.param == ids::vibSpeed) ap.vibSpeed = find(u.param);
-                if (!u.knob.empty()) ap.knobs[def.knobIndex(u.knob)] = find(u.param);
-                if (!u.powerKnob.empty()) ap.powerKnobs[def.powerKnobIndex(u.powerKnob)] = find(u.param);
-            }
-            if (!ap.presence) ap.presence = find(ids::presence);
-            if (!ap.vibSpeed) ap.vibSpeed = find(ids::vibSpeed);
-            ampParams_[std::size_t(inst)].push_back(std::move(ap));
-        }
+        for (const auto& def : defs_) ampParams_[std::size_t(inst)].push_back(makeAmpParams(def, inst));
+    userAmps_ = std::make_unique<UserAmps>([this] { triggerAsyncUpdate(); });
     for (auto* st : {&settings_, &settingsB_}) {
         st->knobs.reserve(16);  // never reallocate on the audio thread
         st->powerKnobs.reserve(16);
@@ -388,6 +434,7 @@ SasProcessor::SasProcessor()
 }
 
 SasProcessor::~SasProcessor() {
+    userAmps_.reset();  // joins its thread, which may still call triggerAsyncUpdate until then
     for (int c = 0; c < 2; ++c) apvts.removeParameterListener(RackState::paramId(ids::irAlign, c), this);
     for (int k = 0; k < sas::kMultiIrSlots; ++k)
         for (const char* base : {ids::mcPolarity, ids::mcDelay, ids::mcHp, ids::mcLp}) apvts.removeParameterListener(ids::multiId(base, k), this);
@@ -415,7 +462,7 @@ void SasProcessor::prepareToPlay(double sampleRate, int samplesPerBlock) {
     if (!amps_[0].chain || rateChanged || wanted != amps_[0].activeKey) {
         sampleRate_ = sampleRate;
         delete amps_[0].ready.exchange(nullptr);
-        amps_[0].chain = std::make_unique<sas::Chain>(sas::applyCondition(defs_[std::size_t(keyAmp(wanted))], wantedCondition(0)), sampleRate);  // heavy: solves the DC points
+        amps_[0].chain = std::make_unique<sas::Chain>(sas::applyCondition(ampDef(keyAmp(wanted)), wantedCondition(0)), sampleRate);  // heavy: solves the DC points
         amps_[0].activeAmp = keyAmp(wanted);
         amps_[0].activeKey = wanted;
     } else {
@@ -486,6 +533,9 @@ void SasProcessor::prepareToPlay(double sampleRate, int samplesPerBlock) {
 
 sas::ChainSettings SasProcessor::readSettings(bool irAvailable, int instance) {
     auto& s = instance == 0 ? settings_ : settingsB_;
+    // The message thread is putting another amp into a user slot: keep the last settings for this block rather than wait.
+    const juce::ScopedTryLock defsLock(defsLock_);
+    if (!defsLock.isLocked()) return s;
     const int ampIndex = amps_[instance].activeAmp.load();
     const auto& def = defs_[std::size_t(ampIndex)];
     const auto& ap = ampParams_[std::size_t(instance)][std::size_t(ampIndex)];

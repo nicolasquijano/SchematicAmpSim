@@ -1,5 +1,7 @@
 #include "ProcessorCommon.h"
 
+#include "sas/amp_library.h"
+
 // ------------------------------------------------------------------ state
 
 // Slot A keeps the property names of the first versions ("irData" / "irName"), so older projects still load.
@@ -41,7 +43,7 @@ void SasProcessor::getStateInformation(juce::MemoryBlock& dest) {
     {
         const juce::ScopedLock lock(partsLock_);
         juce::ValueTree node("PARTS");
-        for (std::size_t i = 0; i < defs_.size(); ++i) {
+        for (std::size_t i = 0; i < std::size_t(userSlotFirst()); ++i) {  // a user slot's edits are in its recipe (USERAMPS)
             if (parts_[i].empty()) continue;
             juce::ValueTree amp("AMP");
             amp.setProperty("id", juce::String(defs_[i].id), nullptr);
@@ -53,6 +55,19 @@ void SasProcessor::getStateInformation(juce::MemoryBlock& dest) {
             }
             node.appendChild(amp, nullptr);
         }
+        if (node.getNumChildren() > 0) state.appendChild(node, nullptr);
+    }
+    // The recipes of the user slots: the project rebuilds its amps from them, with or without the library file.
+    while (state.getChildWithName("USERAMPS").isValid()) state.removeChild(state.getChildWithName("USERAMPS"), nullptr);
+    {
+        juce::ValueTree node("USERAMPS");
+        for (int s = 0; s < kUserSlots; ++s)
+            if (const auto recipe = userRecipe(s)) {
+                juce::ValueTree slot("SLOT");
+                slot.setProperty("n", s, nullptr);
+                slot.setProperty("recipe", juce::String(sas::recipeToJson(*recipe)), nullptr);
+                node.appendChild(slot, nullptr);
+            }
         if (node.getNumChildren() > 0) state.appendChild(node, nullptr);
     }
     while (state.getChildWithName("RACK").isValid()) state.removeChild(state.getChildWithName("RACK"), nullptr);
@@ -93,12 +108,35 @@ void SasProcessor::getStateInformation(juce::MemoryBlock& dest) {
     if (auto xml = state.createXml()) copyXmlToBinary(*xml, dest);
 }
 
+// Each slot from its recipe in the USERAMPS node; a slot that has none (or an older project, which has no node) is emptied. A recipe equal to
+// the one the slot already holds is not built again (a host may send the same state more than once).
+void SasProcessor::restoreUserAmps(const juce::ValueTree& tree) {
+    std::array<std::optional<sas::AmpRecipe>, kUserSlots> recipes;
+    if (const auto node = tree.getChildWithName("USERAMPS"); node.isValid())
+        for (const auto slot : node) {
+            const int s = int(slot["n"]);
+            if (s < 0 || s >= kUserSlots) continue;
+            std::string error;
+            recipes[std::size_t(s)] = sas::recipeFromJson(slot["recipe"].toString().toStdString(), &error);  // unreadable: the slot opens empty
+        }
+    for (int s = 0; s < kUserSlots; ++s) {
+        const auto& wanted = recipes[std::size_t(s)];
+        if (!wanted) {
+            clearUserSlot(s);
+            continue;
+        }
+        const auto held = userRecipe(s);
+        if (!held || sas::recipeToJson(*held) != sas::recipeToJson(*wanted)) setUserRecipe(s, *wanted);
+    }
+}
+
 void SasProcessor::setStateInformation(const void* data, int size) {
     std::unique_ptr<juce::XmlElement> xml(getXmlFromBinary(data, size));
     if (!xml || !xml->hasTagName(apvts.state.getType())) return;
     const auto tree = juce::ValueTree::fromXml(*xml);
     apvts.replaceState(tree);
     restoreParts(tree);
+    restoreUserAmps(tree);
     // A state from before the rack has no order: it comes from the old parameters.
     if (const auto rack = tree.getChildWithName("RACK"); rack.isValid()) rackOrder_ = RackState::fromTree(rack);
     else rackOrder_ = RackState::fromLegacy(apvts, tree.hasProperty("namPedalData"));

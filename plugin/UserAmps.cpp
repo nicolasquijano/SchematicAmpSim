@@ -1,0 +1,212 @@
+#include "UserAmps.h"
+
+#include <exception>
+#include <utility>
+
+#include "sas/amp_blocks.h"
+#include "sas/amp_library.h"
+#include "sas/amp_validate.h"
+#include "sas/condition.h"
+
+namespace {
+
+// What validateAmp measured for the default recipe (the level trim and the scales of its meters V1 and OUT), so an empty slot is level
+// matched without a second of validation in every new instance. The test "an empty user slot plays the default recipe, validated and level
+// matched" checks them against a fresh validation: measure them again when it fails.
+constexpr double kEmptyOutputDb = 46.48;
+constexpr std::array<double, 2> kEmptyProbeFullScales{36.14, 10.0};
+
+// The gain pots of a built amp, in the builder's order (validateAmp ignores the names the amp does not have).
+const std::vector<std::string> kGainKnobs{"volume", "volume2", "clean_gain"};
+
+const sas::AmpDef& emptyBase() {
+    static const sas::AmpDef def = [] {
+        sas::AmpDef d = sas::loadBuiltAmp(sas::buildAmp(UserAmps::defaultRecipe(), sas::embeddedBlocks()));
+        d.outputDb = kEmptyOutputDb;
+        for (std::size_t i = 0; i < d.probes.size() && i < kEmptyProbeFullScales.size(); ++i) d.probes[i].fullScale = kEmptyProbeFullScales[i];
+        return d;
+    }();
+    return def;
+}
+
+const sas::AmpDrawings& emptyDrawings() {
+    static const sas::AmpDrawings drawings = sas::buildDrawings(UserAmps::defaultRecipe(), sas::embeddedBlocks());
+    return drawings;
+}
+
+bool validSlot(int slot) { return slot >= 0 && slot < UserAmps::kSlots; }
+
+}  // namespace
+
+UserAmps::UserAmps(std::function<void()> onFinished) : onFinished_(std::move(onFinished)) { worker_ = std::thread([this] { run(); }); }
+
+UserAmps::~UserAmps() {
+    {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        quit_ = true;
+    }
+    wake_.notify_all();
+    worker_.join();
+}
+
+sas::AmpRecipe UserAmps::defaultRecipe() {
+    const sas::BlockCatalogue& cat = sas::embeddedBlocks();
+    sas::AmpRecipe r;
+    r.id = sas::newAmpId();
+    r.name = "New amp";
+    r.colour = "#8a2b2b";
+    const std::array<std::array<const char*, 3>, 6> blocks{{{"I1", "input", "high"},
+                                                            {"G1", "gain", "normal"},
+                                                            {"S1", "stack", "marshall"},
+                                                            {"M1", "master", "volume"},
+                                                            {"PI1", "pi", "longtail"},
+                                                            {"P1", "power", "el34x4"}}};
+    for (const auto& [instance, kind, variant] : blocks) {
+        const sas::BlockVariantDef* v = cat.find(kind, variant, 0);
+        r.blocks.push_back({instance, kind, variant, v ? v->version : 1});
+    }
+    r.nextInstance = 2;
+    return r;
+}
+
+sas::AmpDef UserAmps::emptySlotDef(int slot) {
+    sas::AmpDef def = emptyBase();
+    def.id = "user_slot_" + std::to_string(slot + 1);
+    def.name = "User amp " + std::to_string(slot + 1);
+    return def;
+}
+
+void UserAmps::set(int slot, const sas::AmpRecipe& recipe) {
+    if (!validSlot(slot)) return;
+    {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        Slot& s = slots_[std::size_t(slot)];
+        ++s.generation;
+        s.recipe = recipe;
+        s.job = recipe;
+        s.done.reset();
+        s.status = {UserAmpStatus::State::Building, {}};
+    }
+    wake_.notify_all();
+}
+
+void UserAmps::clear(int slot) {
+    if (!validSlot(slot)) return;
+    const std::lock_guard<std::mutex> lock(mutex_);
+    Slot& s = slots_[std::size_t(slot)];
+    ++s.generation;
+    s.recipe.reset();
+    s.job.reset();
+    s.done.reset();
+    s.drawings.reset();
+    s.status = {};
+}
+
+std::optional<sas::AmpRecipe> UserAmps::recipe(int slot) const {
+    if (!validSlot(slot)) return std::nullopt;
+    const std::lock_guard<std::mutex> lock(mutex_);
+    return slots_[std::size_t(slot)].recipe;
+}
+
+UserAmpStatus UserAmps::status(int slot) const {
+    if (!validSlot(slot)) return {};
+    const std::lock_guard<std::mutex> lock(mutex_);
+    return slots_[std::size_t(slot)].status;
+}
+
+sas::AmpDrawings UserAmps::drawings(int slot) const {
+    if (validSlot(slot)) {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        if (const auto& d = slots_[std::size_t(slot)].drawings) return *d;
+    }
+    return emptyDrawings();
+}
+
+std::vector<UserAmps::Passed> UserAmps::takeFinished() {
+    std::vector<Passed> passed;
+    const std::lock_guard<std::mutex> lock(mutex_);
+    for (int i = 0; i < kSlots; ++i) {
+        Slot& s = slots_[std::size_t(i)];
+        if (!s.done) continue;
+        Result r = std::move(*s.done);
+        s.done.reset();
+        if (r.ok) {
+            s.status = {UserAmpStatus::State::Ready, {}};
+            s.drawings = std::move(r.drawings);
+            passed.push_back({i, std::move(r.def), std::move(r.partFactors)});
+        } else {
+            s.status = {UserAmpStatus::State::Failed, std::move(r.reasons)};
+        }
+    }
+    return passed;
+}
+
+void UserAmps::run() {
+    for (;;) {
+        int slot = -1;
+        std::uint64_t generation = 0;
+        sas::AmpRecipe recipe;
+        {
+            std::unique_lock<std::mutex> lock(mutex_);
+            wake_.wait(lock, [this] {
+                if (quit_) return true;
+                for (const auto& s : slots_)
+                    if (s.job) return true;
+                return false;
+            });
+            if (quit_) return;
+            for (int i = 0; i < kSlots && slot < 0; ++i)
+                if (slots_[std::size_t(i)].job) slot = i;
+            Slot& s = slots_[std::size_t(slot)];
+            recipe = std::move(*s.job);
+            s.job.reset();
+            generation = s.generation;
+        }
+        const auto stale = [&] {
+            const std::lock_guard<std::mutex> lock(mutex_);
+            return quit_ || slots_[std::size_t(slot)].generation != generation;
+        };
+        std::optional<Result> result = buildAndValidate(recipe, stale);
+        bool landed = false;
+        {
+            const std::lock_guard<std::mutex> lock(mutex_);
+            if (quit_) return;
+            Slot& s = slots_[std::size_t(slot)];
+            if (result && s.generation == generation) {
+                s.done = std::move(result);
+                landed = true;
+            }
+        }
+        if (landed && onFinished_) onFinished_();
+    }
+}
+
+std::optional<UserAmps::Result> UserAmps::buildAndValidate(const sas::AmpRecipe& recipe, const std::function<bool()>& stale) {
+    Result r;
+    r.partFactors = recipe.partFactors;
+    try {
+        const sas::AmpBuildResult built = sas::buildAmp(recipe, sas::embeddedBlocks());
+        if (!built.ok) {
+            r.reasons = {built.error};
+            return r;
+        }
+        sas::AmpDef def = sas::loadBuiltAmp(built);
+        if (stale()) return std::nullopt;  // validation is the long part: skip it for a recipe nobody wants any more
+        // The amp is checked as it will play: with the recipe's component edits (the chain applies them as it does a factory amp's).
+        sas::Condition edits;
+        edits.parts = recipe.partFactors;
+        const sas::ValidationResult v = sas::validateAmp(sas::applyCondition(def, edits), kGainKnobs);
+        if (!v.ok) {
+            r.reasons = v.reasons;
+            return r;
+        }
+        sas::applyValidation(def, v);
+        r.drawings = sas::buildDrawings(recipe, sas::embeddedBlocks());
+        r.def = std::move(def);
+        r.ok = true;
+    } catch (const std::exception& e) {
+        r.ok = false;
+        r.reasons = {e.what()};
+    }
+    return r;
+}
