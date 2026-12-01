@@ -77,7 +77,7 @@ sas::AmpDef UserAmps::emptySlotDef(int slot) {
     return def;
 }
 
-void UserAmps::set(int slot, const sas::AmpRecipe& recipe) {
+void UserAmps::set(int slot, const sas::AmpRecipe& recipe, sas::ValidationMode mode) {
     if (!validSlot(slot)) return;
     {
         const std::lock_guard<std::mutex> lock(mutex_);
@@ -85,6 +85,7 @@ void UserAmps::set(int slot, const sas::AmpRecipe& recipe) {
         ++s.generation;
         s.recipe = recipe;
         s.job = recipe;
+        s.jobMode = mode;
         s.done.reset();
         s.unreadable.clear();
         s.status = {UserAmpStatus::State::Building, {}};
@@ -145,6 +146,7 @@ void UserAmps::restore(int slot, const std::optional<Passing>& passing, const st
         if (rebuild) {
             s.recipe = newest;
             s.job = newest;
+            s.jobMode = sas::ValidationMode::Reduced;  // the newest recipe is one being worked on
             s.status = {UserAmpStatus::State::Building, {}};
         } else if (passing) {
             s.recipe = passing->recipe;
@@ -230,6 +232,7 @@ void UserAmps::run() {
         int slot = -1;
         std::uint64_t generation = 0;
         sas::AmpRecipe recipe;
+        sas::ValidationMode mode = sas::ValidationMode::Reduced;
         {
             std::unique_lock<std::mutex> lock(mutex_);
             wake_.wait(lock, [this] {
@@ -243,6 +246,7 @@ void UserAmps::run() {
                 if (slots_[std::size_t(i)].job) slot = i;
             Slot& s = slots_[std::size_t(slot)];
             recipe = std::move(*s.job);
+            mode = s.jobMode;
             s.job.reset();
             generation = s.generation;
         }
@@ -250,7 +254,7 @@ void UserAmps::run() {
             const std::lock_guard<std::mutex> lock(mutex_);
             return quit_ || slots_[std::size_t(slot)].generation != generation;
         };
-        std::optional<Result> result = buildAndValidate(recipe, stale);
+        std::optional<Result> result = buildAndValidate(recipe, mode, stale);
         bool landed = false;
         {
             const std::lock_guard<std::mutex> lock(mutex_);
@@ -265,7 +269,15 @@ void UserAmps::run() {
     }
 }
 
-std::optional<UserAmps::Result> UserAmps::buildAndValidate(const sas::AmpRecipe& recipe, const std::function<bool()>& stale) {
+UserAmpStatus UserAmps::validateFull(int slot) const {
+    const auto r = recipe(slot);
+    if (!r) return {};
+    const auto result = buildAndValidate(*r, sas::ValidationMode::Full, [] { return false; });
+    if (!result || !result->ok) return {UserAmpStatus::State::Failed, result ? result->reasons : std::vector<std::string>{}};
+    return {UserAmpStatus::State::Ready, {}};
+}
+
+std::optional<UserAmps::Result> UserAmps::buildAndValidate(const sas::AmpRecipe& recipe, sas::ValidationMode mode, const std::function<bool()>& stale) {
     Result r;
     r.recipe = recipe;
     try {
@@ -279,7 +291,7 @@ std::optional<UserAmps::Result> UserAmps::buildAndValidate(const sas::AmpRecipe&
         // The amp is checked as it will play: with the recipe's component edits (the chain applies them as it does a factory amp's).
         sas::Condition edits;
         edits.parts = recipe.partFactors;
-        const sas::ValidationResult v = sas::validateAmp(sas::applyCondition(def, edits), kGainKnobs);
+        const sas::ValidationResult v = sas::validateAmp(sas::applyCondition(def, edits), kGainKnobs, mode);
         if (!v.ok) {
             r.reasons = v.reasons;
             return r;

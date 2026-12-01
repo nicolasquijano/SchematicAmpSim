@@ -169,7 +169,7 @@ public:
             if (key < 0 || amp >= int(owner_.defs_.size()) || owner_.sampleRate_ <= 0.0) continue;
             try {
                 sas::Condition cond = keyCondition(key);
-                cond.parts = owner_.partFactors(amp);
+                cond.parts = owner_.playedPartFactors(amp);
                 auto* built = new sas::Chain(sas::applyCondition(owner_.ampDef(amp), cond), owner_.sampleRate_);
                 runner_.readyKey.store(key);
                 delete runner_.ready.exchange(built);  // replaces a build nobody picked up
@@ -199,7 +199,7 @@ int SasProcessor::selectedAmpIndex(int instance) const {
 sas::Condition SasProcessor::wantedCondition(int instance, bool withParts) const {
     const int amp = selectedAmpIndex(instance);
     sas::Condition c;
-    if (withParts) c.parts = partFactors(amp);
+    if (withParts) c.parts = playedPartFactors(amp);  // what plays (a user amp's newest edits may still be validating)
     // The parameter holds a tube TYPE, not a position: every amp lists its tubes in its own order (stock first), so a position picked on
     // one amp would mean another tube on the next. An amp that does not offer the type keeps its own tubes. A user amp's tube is its power
     // block's: the parameter does not apply (and its def is not read here, so the audio thread never reads a slot being replaced).
@@ -220,63 +220,86 @@ int SasProcessor::wantedKey(int instance) const {
     return makeKey(amp, wantedCondition(instance, false), partsRev_[std::size_t(amp)].load());  // no lock on the audio thread: the edits are in the revision
 }
 
-std::map<std::string, double> SasProcessor::partFactors(int amp) const {
+std::map<std::string, double> SasProcessor::playedPartFactors(int amp) const {
     const juce::ScopedLock lock(partsLock_);
     return amp >= 0 && amp < int(parts_.size()) ? parts_[std::size_t(amp)] : std::map<std::string, double>{};
 }
 
-double SasProcessor::partFactor(int amp, const std::string& name) const {
+double SasProcessor::playedPartFactor(int amp, const std::string& name) const {
     const juce::ScopedLock lock(partsLock_);
     if (amp < 0 || amp >= int(parts_.size())) return 1.0;
     const auto it = parts_[std::size_t(amp)].find(name);
     return it == parts_[std::size_t(amp)].end() ? 1.0 : it->second;
 }
 
-int SasProcessor::partEditCount(int amp) const {
-    const juce::ScopedLock lock(partsLock_);
-    return amp >= 0 && amp < int(parts_.size()) ? int(parts_[std::size_t(amp)].size()) : 0;
+std::map<std::string, double> SasProcessor::partFactors(int amp) const {
+    if (isUserAmp(amp)) {
+        const auto r = userRecipe(amp - userSlotFirst());
+        return r ? r->partFactors : std::map<std::string, double>{};
+    }
+    return playedPartFactors(amp);
 }
+
+double SasProcessor::partFactor(int amp, const std::string& name) const {
+    if (isUserAmp(amp)) {
+        const auto m = partFactors(amp);
+        const auto it = m.find(name);
+        return it == m.end() ? 1.0 : it->second;
+    }
+    return playedPartFactor(amp, name);
+}
+
+int SasProcessor::partEditCount(int amp) const { return int(partFactors(amp).size()); }
+
+namespace {
+
+// The edits as they are kept: in range, and none that is 1 (as drawn).
+std::map<std::string, double> cleanPartFactors(const std::map<std::string, double>& factors) {
+    std::map<std::string, double> clean;
+    for (const auto& [name, f] : factors)
+        if (f >= 0.1 && f <= 10.0 && std::abs(f - 1.0) > 1e-6) clean[name] = f;
+    return clean;
+}
+
+}  // namespace
 
 void SasProcessor::setPartFactor(int amp, const std::string& name, double factor) {
     if (amp < 0 || amp >= int(defs_.size())) return;
     factor = juce::jlimit(0.1, 10.0, factor);
-    {
-        const juce::ScopedLock lock(partsLock_);
-        auto& m = parts_[std::size_t(amp)];
-        if (std::abs(factor - 1.0) < 1e-6) {
-            if (m.erase(name) == 0) return;
-        } else {
-            auto [it, fresh] = m.try_emplace(name, factor);
-            if (!fresh) {
-                if (it->second == factor) return;
-                it->second = factor;
-            }
-        }
-    }
-    partsRev_[std::size_t(amp)].fetch_add(1);
+    auto m = partFactors(amp);
+    if (std::abs(factor - 1.0) < 1e-6) m.erase(name);
+    else m[name] = factor;
+    setPartFactors(amp, m);
 }
 
 void SasProcessor::setPartFactors(int amp, const std::map<std::string, double>& factors) {
     if (amp < 0 || amp >= int(defs_.size())) return;
-    std::map<std::string, double> clean;
-    for (const auto& [name, f] : factors)
-        if (f >= 0.1 && f <= 10.0 && std::abs(f - 1.0) > 1e-6) clean[name] = f;
-    {
-        const juce::ScopedLock lock(partsLock_);
-        if (parts_[std::size_t(amp)] == clean) return;
-        parts_[std::size_t(amp)] = std::move(clean);
-    }
-    partsRev_[std::size_t(amp)].fetch_add(1);
+    if (isUserAmp(amp)) setUserPartFactors(amp - userSlotFirst(), cleanPartFactors(factors));
+    else setPlayedParts(amp, cleanPartFactors(factors));
 }
 
-void SasProcessor::clearPartFactors(int amp) {
-    if (amp < 0 || amp >= int(defs_.size())) return;
+void SasProcessor::clearPartFactors(int amp) { setPartFactors(amp, {}); }
+
+bool SasProcessor::setPlayedParts(int amp, const std::map<std::string, double>& factors) {
+    if (amp < 0 || amp >= int(defs_.size())) return false;
     {
         const juce::ScopedLock lock(partsLock_);
-        if (parts_[std::size_t(amp)].empty()) return;
-        parts_[std::size_t(amp)].clear();
+        if (parts_[std::size_t(amp)] == factors) return false;
+        parts_[std::size_t(amp)] = factors;
     }
     partsRev_[std::size_t(amp)].fetch_add(1);
+    return true;
+}
+
+void SasProcessor::setUserPartFactors(int slot, const std::map<std::string, double>& factors) {
+    auto recipe = userRecipe(slot);
+    if (!recipe) {
+        if (factors.empty()) return;  // an empty slot has no edits to clear
+        recipe = UserAmps::defaultRecipe();
+    }
+    if (recipe->partFactors == factors) return;
+    recipe->partFactors = factors;
+    setUserRecipe(slot, *recipe);
 }
 
 void SasProcessor::restoreParts(const juce::ValueTree& tree) {
@@ -349,7 +372,7 @@ sas::AmpDef SasProcessor::ampDef(int amp) const {
 
 // ------------------------------------------------------------------ user slots
 
-void SasProcessor::setUserRecipe(int slot, const sas::AmpRecipe& r) { userAmps_->set(slot, r); }
+void SasProcessor::setUserRecipe(int slot, const sas::AmpRecipe& r, sas::ValidationMode mode) { userAmps_->set(slot, r, mode); }
 
 void SasProcessor::takeFinishedUserAmps() {
     for (auto& passed : userAmps_->takeFinished()) installUserAmp(passed.slot, std::move(passed.def), passed.partFactors, passed.generation);
@@ -366,7 +389,7 @@ bool SasProcessor::installUserAmp(int slot, sas::AmpDef def, const std::map<std:
         userPlay_[std::size_t(slot)] = std::move(def);
         ampParams_[0][amp] = std::move(first);
         ampParams_[1][amp] = std::move(second);
-        setPartFactors(int(amp), partFactors);
+        setPlayedParts(int(amp), cleanPartFactors(partFactors));
         partsRev_[amp].fetch_add(1);  // a new key, so the slot's circuits are built again from the new def
     }
     editorStale_.fetch_or(1u << unsigned(slot));

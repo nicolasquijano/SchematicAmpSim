@@ -49,6 +49,11 @@ struct AmpBuildResult {
     std::vector<std::string> partNames;          // every R/C name in the netlists, prefixed (the fixed input parts as they are; not the repeated loads)
 };
 
+// Takes the block `instance` out of the recipe with its component edits (the partFactors whose key starts with "<instance>_", and its
+// tubes' "T:<instance>_..."); the other blocks' edits stay. Every change that drops a block goes through here. False when the recipe has
+// no such block (nothing changes).
+bool removeBlock(AmpRecipe& recipe, const std::string& instance);
+
 // Preamp blocks are cut into stages after every gain block (unless `monolithic`: one preamp netlist, the reference for tests); the pi and
 // power blocks are the power amp's netlist. ok == false with a reason in `error` for a recipe that cannot be built.
 AmpBuildResult buildAmp(const AmpRecipe& recipe, const BlockCatalogue& catalogue, bool monolithic = false);

@@ -454,7 +454,12 @@ public:
     static constexpr int kUserSlots = UserAmps::kSlots;
     int userSlotFirst() const { return factoryAmps_; }  // index of "User amp 1" in amps(); == the factory amp count
     bool isUserAmp(int amp) const { return amp >= factoryAmps_ && amp < factoryAmps_ + kUserSlots; }
-    void setUserRecipe(int slot, const sas::AmpRecipe& r);
+    // `mode`: Reduced for the edits of the amp being worked on; Full for an amp about to be saved (see sas::ValidationMode).
+    void setUserRecipe(int slot, const sas::AmpRecipe& r, sas::ValidationMode mode = sas::ValidationMode::Reduced);
+    // Validates the slot's newest recipe (with its edits) on the Full grid, here and now (13 to 16 s for five gain pots: call it off the
+    // message thread, or behind a progress note): Ready when it passes, Failed with the reasons when not, Empty when the slot holds no
+    // recipe. It changes nothing: the slot keeps playing what it plays and keeps its status. Any thread.
+    ::UserAmpStatus validateUserAmpFull(int slot) const { return userAmps_->validateFull(slot); }
     std::optional<sas::AmpRecipe> userRecipe(int slot) const { return userAmps_->recipe(slot); }
     using UserAmpStatus = ::UserAmpStatus;
     UserAmpStatus userAmpStatus(int slot) const { return userAmps_->status(slot); }
@@ -497,11 +502,17 @@ public:
     sas::Condition wantedCondition(int instance = 0, bool withParts = true) const;
     // The user's edits of the components of an amp's preamp (the circuit page): a factor on the value of a resistor or capacitor by its name in the
     // netlist (1 = as drawn). An edit builds the amp's circuits again off the audio thread, as another amp or a tube does. Message thread.
+    // A user amp's edits live in its slot's recipe (AmpRecipe::partFactors, saved with it in the project): these read and write the NEWEST
+    // recipe, and every change sets it again (setUserRecipe, Reduced validation; status Building). The slot plays the edits of its last
+    // recipe that passed (playedPartFactors) until the new one passes; an edit that fails leaves the status Failed and the old amp playing.
     double partFactor(int amp, const std::string& name) const;
     void setPartFactor(int amp, const std::string& name, double factor);  // 1 removes the edit
     void clearPartFactors(int amp);
     int partEditCount(int amp) const;
     std::map<std::string, double> partFactors(int amp) const;
+    // The edits the amp's circuits are built with: a factory amp's are its edits; a user amp's, those of its last recipe that passed.
+    std::map<std::string, double> playedPartFactors(int amp) const;
+    double playedPartFactor(int amp, const std::string& name) const;
 
     // The rack: the order of the modules (docs/MODULAR_RACK.md). A new instance starts with the amp and the cabinet.
     const sas::RackOrder& rackOrder() const { return rackOrder_; }
@@ -594,6 +605,11 @@ private:
     // a restore has overtaken is dropped); false when dropped.
     bool installUserAmp(int slot, sas::AmpDef def, const std::map<std::string, double>& partFactors, std::optional<std::uint64_t> generation = {});
     void clearUserSlot(int slot);
+    // Sets what the amp's circuits are built with (parts_) and bumps its revision; false when nothing changed.
+    bool setPlayedParts(int amp, const std::map<std::string, double>& factors);
+    // A user amp's edits: its slot's newest recipe gets `factors` and is set again (Reduced validation). An empty slot starts from the
+    // default recipe it plays.
+    void setUserPartFactors(int slot, const std::map<std::string, double>& factors);
     void restoreUserAmps(const juce::ValueTree& tree);
     void restoreLaneBGainPots(const juce::XmlElement& saved);  // a project older than clean_gain__2, gain4__2, gain5__2
 

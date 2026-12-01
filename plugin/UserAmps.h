@@ -20,6 +20,7 @@
 
 #include "sas/amp_builder.h"
 #include "sas/amp_def.h"
+#include "sas/amp_validate.h"
 
 struct UserAmpStatus {
     // Empty: no recipe (the slot plays the default amp). Building: the newest recipe is being built and validated (the slot plays its last
@@ -44,10 +45,15 @@ public:
     static sas::AmpDef emptySlotDef(int slot);
 
     // Any thread (the processor calls them from the message thread, and from setStateInformation).
-    void set(int slot, const sas::AmpRecipe& recipe);  // Building
+    // Building. `mode`: the validation grid (Reduced for edits; see sas::ValidationMode). A result for an older recipe of the slot is never
+    // installed nor shown: each set supersedes the one before (a build in flight finishes and is thrown away; only the newest waits behind it).
+    void set(int slot, const sas::AmpRecipe& recipe, sas::ValidationMode mode = sas::ValidationMode::Reduced);
     void clear(int slot);                              // Empty (and forgets the last recipe that passed)
     std::optional<sas::AmpRecipe> recipe(int slot) const;  // the newest recipe set in the slot
     UserAmpStatus status(int slot) const;
+    // The slot's newest recipe, with its edits, validated on the Full grid on the calling thread (seconds): Ready, or Failed with the
+    // reasons; Empty when the slot holds none. Changes nothing in the slot.
+    UserAmpStatus validateFull(int slot) const;
     // The Circuit page's drawings of the amp the slot plays (the default amp's while it has none of its own).
     sas::AmpDrawings drawings(int slot) const;
 
@@ -96,13 +102,14 @@ private:
         std::optional<Passing> passing;             // the last recipe that passed
         std::string unreadable;                     // the saved text of a slot that could not be read
         std::uint64_t generation = 0;               // bumped by every set / clear / restore: a result of an older generation is stale
-        std::optional<sas::AmpRecipe> job;          // waiting for the service
+        std::optional<sas::AmpRecipe> job;          // waiting for the service (only the newest: a set replaces it)
+        sas::ValidationMode jobMode = sas::ValidationMode::Reduced;
         std::optional<Result> done;                 // finished, waiting for takeFinished
     };
 
     void run();
     // Builds and validates; nullopt when the job went stale on the way.
-    static std::optional<Result> buildAndValidate(const sas::AmpRecipe& recipe, const std::function<bool()>& stale);
+    static std::optional<Result> buildAndValidate(const sas::AmpRecipe& recipe, sas::ValidationMode mode, const std::function<bool()>& stale);
 
     std::function<void()> onFinished_;
     mutable std::mutex mutex_;

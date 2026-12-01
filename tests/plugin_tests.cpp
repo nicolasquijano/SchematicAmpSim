@@ -4963,3 +4963,335 @@ TEST_CASE("a project older than the second amp's gain pots 3 to 5 plays its lane
         }
     }
 }
+
+// ------------------------------------------------------------------ edits of a user amp
+
+namespace {
+
+using UserState = SasProcessor::UserAmpStatus::State;
+
+std::string reasonsOf(const SasProcessor::UserAmpStatus& s) {
+    std::string why;
+    for (const auto& r : s.reasons) why += "\n  " + r;
+    return why;
+}
+
+// A processor at 48 kHz whose slot `slot` holds `recipe`, Ready, selected and playing.
+void readySlot(SasProcessor& p, int slot, const sas::AmpRecipe& recipe) {
+    p.prepareToPlay(48000.0, 512);
+    p.setUserRecipe(slot, recipe);
+    const auto state = waitForUserAmp(p, slot, 120);
+    INFO(reasonsOf(p.userAmpStatus(slot)));
+    REQUIRE(state == UserState::Ready);
+    const int amp = p.userSlotFirst() + slot;
+    setParam(p, ids::amp, float(amp));
+    REQUIRE(playUntilRunning(p, amp));
+}
+
+// The edit that breaks the five-stage amp: G2's cathode resistor (2k7, a normal stage) ten times bigger cuts the stage off (its plate idles
+// at 95.5 % of the rail). The brief's 0.1x of a cathode resistor passes the Reduced validation on every stage of this amp (measured), so the
+// test takes the other way.
+constexpr const char* kBreakingPart = "G2_RK";
+constexpr double kBreakingFactor = 10.0;
+
+// The library folder of a test: an empty temp folder, so nothing the project needs can come from a library.
+struct EmptyLibrary {
+    juce::File dir = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("sas_empty_library_" + juce::String(juce::Random::getSystemRandom().nextInt64()));
+    std::string saved;
+    EmptyLibrary() {
+        const char* old = std::getenv("SAS_LIBRARY_DIR");
+        saved = old ? old : "";
+        dir.createDirectory();
+        setLibraryDir(dir.getFullPathName().toStdString());
+    }
+    ~EmptyLibrary() {
+        setLibraryDir(saved);
+        dir.deleteRecursively();
+    }
+    int files() const { return dir.getNumberOfChildFiles(juce::File::findFilesAndDirectories); }
+};
+
+}  // namespace
+
+TEST_CASE("an edit that breaks a user amp is refused and the last good version keeps playing") {
+    JuceInit init;
+    SasProcessor p;
+    readySlot(p, 3, fiveStageUserRecipe());
+    const int amp = p.userSlotFirst() + 3;
+    const std::string id = p.amps()[std::size_t(amp)].id;
+    const double before = rms(run(p, 40));
+    REQUIRE(before > 1e-4);
+
+    p.setPartFactor(amp, kBreakingPart, kBreakingFactor);
+    CHECK(p.userAmpStatus(3).state == UserState::Building);
+    CHECK(p.partFactor(amp, kBreakingPart) == kBreakingFactor);  // the edit is in the slot's recipe at once
+    REQUIRE(p.userRecipe(3).has_value());
+    CHECK(p.userRecipe(3)->partFactors == std::map<std::string, double>{{kBreakingPart, kBreakingFactor}});
+    CHECK(p.playedPartFactor(amp, kBreakingPart) == 1.0);  // and not played while it is validated
+    const auto t0 = juce::Time::getMillisecondCounterHiRes();
+    const auto state = waitForUserAmp(p, 3, 120);
+    INFO("validated in " << (juce::Time::getMillisecondCounterHiRes() - t0) / 1000.0 << " s" << reasonsOf(p.userAmpStatus(3)));
+    REQUIRE(state == UserState::Failed);
+    REQUIRE_FALSE(p.userAmpStatus(3).reasons.empty());
+    CHECK(p.userAmpStatus(3).reasons.front().find("G2") != std::string::npos);  // the reason names the stage
+    // The last good version plays on: the same amp, without the edit, sounding as before.
+    CHECK(p.playedPartFactor(amp, kBreakingPart) == 1.0);
+    CHECK(p.playedPartFactors(amp).empty());
+    CHECK(p.amps()[std::size_t(amp)].id == id);
+    CHECK(p.runningAmpIndex() == amp);
+    const auto after = run(p, 40);
+    CHECK(finiteAndAudible(after));
+    CHECK(rms(after) == Catch::Approx(before).epsilon(0.05));
+    // The page still shows what the player asked for (the newest recipe).
+    CHECK(p.partFactor(amp, kBreakingPart) == kBreakingFactor);
+    CHECK(p.partEditCount(amp) == 1);
+}
+
+TEST_CASE("undoing the edit validates again and passes") {
+    JuceInit init;
+    SasProcessor p;
+    readySlot(p, 3, fiveStageUserRecipe());
+    const int amp = p.userSlotFirst() + 3;
+    p.setPartFactor(amp, kBreakingPart, kBreakingFactor);
+    REQUIRE(waitForUserAmp(p, 3, 120) == UserState::Failed);
+    // Back to the value as drawn (what a double-click on the value does): the recipe loses the edit and passes again.
+    p.setPartFactor(amp, kBreakingPart, 1.0);
+    CHECK(p.userAmpStatus(3).state == UserState::Building);
+    CHECK(p.partEditCount(amp) == 0);
+    const auto state = waitForUserAmp(p, 3, 120);
+    INFO(reasonsOf(p.userAmpStatus(3)));
+    REQUIRE(state == UserState::Ready);
+    CHECK(p.userAmpStatus(3).reasons.empty());
+    REQUIRE(p.userRecipe(3).has_value());
+    CHECK(p.userRecipe(3)->partFactors.empty());
+    // An edit that passes is played: the circuits are built again with it.
+    p.setPartFactor(amp, "G1_RK", 0.5);
+    REQUIRE(waitForUserAmp(p, 3, 120) == UserState::Ready);
+    CHECK(p.playedPartFactor(amp, "G1_RK") == 0.5);
+    // The reset button: every edit of the amp goes, validated again.
+    p.clearPartFactors(amp);
+    REQUIRE(waitForUserAmp(p, 3, 120) == UserState::Ready);
+    CHECK(p.partEditCount(amp) == 0);
+    CHECK(p.playedPartFactors(amp).empty());
+    CHECK(finiteAndAudible(run(p, 40)));
+}
+
+TEST_CASE("removing a block drops its edits and keeps the others") {
+    JuceInit init;
+    // The helper alone: the block's parts and tubes go, a block whose name only starts the same ("G10") and the other blocks stay.
+    {
+        sas::AmpRecipe r = twoStageUserRecipe("Helper");
+        r.partFactors = {{"G1_RK", 0.5}, {"T:G1_V", 3.0}, {"G10_RK", 2.0}, {"G2_RK", 0.5}, {"S1_RT", 2.0}};
+        CHECK_FALSE(sas::removeBlock(r, "G7"));
+        CHECK(r.blocks.size() == 7);
+        CHECK(sas::removeBlock(r, "G1"));
+        CHECK(r.blocks.size() == 6);
+        for (const auto& b : r.blocks) CHECK(b.instance != "G1");
+        CHECK(r.partFactors == std::map<std::string, double>{{"G10_RK", 2.0}, {"G2_RK", 0.5}, {"S1_RT", 2.0}});
+    }
+    EmptyLibrary library;
+    SasProcessor p;
+    readySlot(p, 1, twoStageUserRecipe("Two stages"));
+    const int amp = p.userSlotFirst() + 1;
+    p.setPartFactors(amp, {{"G1_RK", 0.5}, {"G2_RK", 0.5}});
+    REQUIRE(waitForUserAmp(p, 1, 120) == UserState::Ready);
+    CHECK(p.playedPartFactors(amp) == std::map<std::string, double>{{"G1_RK", 0.5}, {"G2_RK", 0.5}});
+    // G1 goes (what the Builder page's Remove does): its edit goes with it.
+    sas::AmpRecipe recipe = *p.userRecipe(1);
+    REQUIRE(sas::removeBlock(recipe, "G1"));
+    p.setUserRecipe(1, recipe);
+    const auto state = waitForUserAmp(p, 1, 120);
+    INFO(reasonsOf(p.userAmpStatus(1)));
+    REQUIRE(state == UserState::Ready);
+    // Reloaded from the project state: only G2's edit is there.
+    const juce::MemoryBlock saved = stateOf(p);
+    SasProcessor q;
+    q.prepareToPlay(48000.0, 512);
+    q.setStateInformation(saved.getData(), int(saved.getSize()));
+    REQUIRE(q.userRecipe(1).has_value());
+    CHECK(q.userRecipe(1)->partFactors == std::map<std::string, double>{{"G2_RK", 0.5}});
+    CHECK(q.partFactor(amp, "G1_RK") == 1.0);
+    CHECK(q.partFactor(amp, "G2_RK") == 0.5);
+    CHECK(q.playedPartFactors(amp) == std::map<std::string, double>{{"G2_RK", 0.5}});
+    for (const auto& b : q.userRecipe(1)->blocks) CHECK(b.instance != "G1");
+    CHECK(library.files() == 0);
+}
+
+TEST_CASE("a project opens without the library file") {
+    JuceInit init;
+    EmptyLibrary library;
+    juce::MemoryBlock saved;
+    sas::AmpRecipe recipe = twoStageUserRecipe("Project only");
+    recipe.partFactors = {{"G1_RK", 0.5}};
+    {
+        SasProcessor p;
+        readySlot(p, 5, recipe);
+        saved = stateOf(p);
+    }
+    REQUIRE(library.files() == 0);
+    SasProcessor q;
+    q.prepareToPlay(48000.0, 512);
+    q.setStateInformation(saved.getData(), int(saved.getSize()));
+    const int amp = q.userSlotFirst() + 5;
+    CHECK(q.userAmpStatus(5).state == UserState::Ready);  // at once: no library, no validation
+    REQUIRE(q.userRecipe(5).has_value());
+    CHECK(sas::recipeToJson(*q.userRecipe(5)) == sas::recipeToJson(recipe));
+    CHECK(q.amps()[std::size_t(amp)].id == recipe.id);
+    CHECK(q.playedPartFactors(amp) == recipe.partFactors);
+    REQUIRE(playUntilRunning(q, amp));
+    CHECK(finiteAndAudible(run(q, 40)));
+    CHECK(library.files() == 0);
+}
+
+TEST_CASE("user amp part edits survive a project round trip") {
+    JuceInit init;
+    EmptyLibrary library;
+    SasProcessor p;
+    readySlot(p, 2, twoStageUserRecipe("Edited"));
+    const int amp = p.userSlotFirst() + 2;
+    p.setPartFactor(amp, "G1_RK", 0.5);
+    REQUIRE(waitForUserAmp(p, 2, 120) == UserState::Ready);
+    // A factory amp's edit stays in PARTS; the user amp's are in its recipe only.
+    p.setPartFactor(0, "R1", 2.0);
+    const auto xml = xmlOf(stateOf(p));
+    REQUIRE(xml != nullptr);
+    if (const auto* parts = xml->getChildByName("PARTS"))
+        for (const auto* a : parts->getChildIterator()) CHECK(a->getStringAttribute("id") != juce::String(p.amps()[std::size_t(amp)].id));
+    {
+        SasProcessor q;
+        q.prepareToPlay(48000.0, 512);
+        const juce::MemoryBlock saved = stateOf(p);
+        q.setStateInformation(saved.getData(), int(saved.getSize()));
+        CHECK(q.userAmpStatus(2).state == UserState::Ready);
+        CHECK(q.partFactor(amp, "G1_RK") == 0.5);
+        CHECK(q.playedPartFactor(amp, "G1_RK") == 0.5);
+        CHECK(q.partFactor(0, "R1") == 2.0);
+    }
+    // A newest edit that failed comes back too, as the newest recipe, while the last good one plays.
+    p.setPartFactor(amp, "G2_RK", kBreakingFactor);
+    REQUIRE(waitForUserAmp(p, 2, 120) == UserState::Failed);
+    SasProcessor q;
+    q.prepareToPlay(48000.0, 512);
+    const juce::MemoryBlock saved = stateOf(p);
+    q.setStateInformation(saved.getData(), int(saved.getSize()));
+    CHECK(q.partFactor(amp, "G2_RK") == kBreakingFactor);
+    CHECK(q.partFactor(amp, "G1_RK") == 0.5);
+    CHECK(q.playedPartFactors(amp) == std::map<std::string, double>{{"G1_RK", 0.5}});
+    REQUIRE(waitForUserAmp(q, 2, 120) == UserState::Failed);
+    CHECK(q.playedPartFactors(amp) == std::map<std::string, double>{{"G1_RK", 0.5}});
+    CHECK(library.files() == 0);
+}
+
+TEST_CASE("a stale validation result is discarded") {
+    JuceInit init;
+    SasProcessor p;
+    readySlot(p, 0, twoStageUserRecipe("Stale"));
+    const int amp = p.userSlotFirst();
+    // Watches the slot until it settles: every status seen, and every set of played edits seen.
+    auto settle = [&](std::vector<UserState>& states, std::vector<std::map<std::string, double>>& played) {
+        for (int i = 0; i < 12000; ++i) {
+            p.takeFinishedUserAmps();
+            const auto s = p.userAmpStatus(0).state;
+            states.push_back(s);
+            played.push_back(p.playedPartFactors(amp));
+            if (s != UserState::Building) break;
+            juce::Thread::sleep(10);
+        }
+        return p.userAmpStatus(0).state;
+    };
+    // 1. A failing edit, then (while it is being validated) one that passes: the first one's Failed is never shown.
+    {
+        p.setPartFactor(amp, "G2_RK", kBreakingFactor);
+        juce::Thread::sleep(300);  // its build is done and its validation is running
+        p.setPartFactors(amp, {{"G1_RK", 0.5}});
+        std::vector<UserState> states;
+        std::vector<std::map<std::string, double>> played;
+        REQUIRE(settle(states, played) == UserState::Ready);
+        for (auto s : states) CHECK(s != UserState::Failed);
+        CHECK(p.playedPartFactors(amp) == std::map<std::string, double>{{"G1_RK", 0.5}});
+        CHECK(p.userRecipe(0)->partFactors == std::map<std::string, double>{{"G1_RK", 0.5}});
+    }
+    // 2. An edit that passes, then one that fails: the first one is never installed, the slot ends Failed playing what it played before.
+    {
+        p.setPartFactors(amp, {{"G1_RK", 0.7}});
+        juce::Thread::sleep(300);
+        p.setPartFactors(amp, {{"G1_RK", 0.5}, {"G2_RK", kBreakingFactor}});
+        std::vector<UserState> states;
+        std::vector<std::map<std::string, double>> played;
+        REQUIRE(settle(states, played) == UserState::Failed);
+        for (auto s : states) CHECK(s != UserState::Ready);
+        for (const auto& m : played) CHECK(m == std::map<std::string, double>{{"G1_RK", 0.5}});
+        // And it stays so once the dropped run has long finished.
+        for (int i = 0; i < 200; ++i) {
+            p.takeFinishedUserAmps();
+            juce::Thread::sleep(10);
+        }
+        CHECK(p.userAmpStatus(0).state == UserState::Failed);
+        CHECK(p.playedPartFactors(amp) == std::map<std::string, double>{{"G1_RK", 0.5}});
+    }
+}
+
+TEST_CASE("a full validation of a user slot reports its verdict and changes nothing") {
+    JuceInit init;
+    SasProcessor p;
+    CHECK(p.validateUserAmpFull(6).state == UserState::Empty);  // nothing to validate
+    readySlot(p, 6, twoStageUserRecipe("Full"));
+    const int amp = p.userSlotFirst() + 6;
+    CHECK(p.validateUserAmpFull(6).state == UserState::Ready);
+    p.setPartFactor(amp, kBreakingPart, kBreakingFactor);
+    REQUIRE(waitForUserAmp(p, 6, 120) == UserState::Failed);
+    const auto full = p.validateUserAmpFull(6);
+    CHECK(full.state == UserState::Failed);
+    CHECK_FALSE(full.reasons.empty());
+    CHECK(p.userAmpStatus(6).state == UserState::Failed);
+    CHECK(p.playedPartFactors(amp).empty());
+}
+
+TEST_CASE("the circuit page shows a user amp's edit as checked while it is validated and red when it is refused", "[ui]") {
+    JuceInit init;
+    SasProcessor p;
+    readySlot(p, 4, twoStageUserRecipe("On the page"));
+    const int amp = p.userSlotFirst() + 4;
+    std::unique_ptr<juce::AudioProcessorEditor> ed(p.createEditor());
+    auto* se = dynamic_cast<SasEditor*>(ed.get());
+    REQUIRE(se != nullptr);
+    ed->setSize(1000, 560);
+    se->selectPage(2);
+    auto& page = se->circuitPage();
+    // The builder's drawing is on the page, its parts editable.
+    int g1 = -1, g2 = -1;
+    for (int i = 0; i < page.editableCount(); ++i) {
+        if (page.editableName(i) == "G1_RK") g1 = i;
+        if (page.editableName(i) == "G2_RK") g2 = i;
+    }
+    REQUIRE(g1 >= 0);
+    REQUIRE(g2 >= 0);
+    CHECK(page.userEdit("G2_RK") == CircuitPage::UserEdit::Played);
+    p.setPartFactor(amp, kBreakingPart, kBreakingFactor);
+    CHECK(page.userEdit("G2_RK") == CircuitPage::UserEdit::Checking);
+    CHECK(page.userEdit("G1_RK") == CircuitPage::UserEdit::Played);
+    REQUIRE(waitForUserAmp(p, 4, 120) == UserState::Failed);
+    CHECK(page.userEdit("G2_RK") == CircuitPage::UserEdit::Refused);
+    CHECK(page.editableText(g2) == "27k");  // the page shows what the player asked for
+    // A step on another part waits on the page (Checking) until it is sent, then is validated with the refused one.
+    page.editValue(g1, 1);
+    CHECK(page.userEdit("G1_RK") == CircuitPage::UserEdit::Checking);
+    page.hoverValue(g2);
+    page.tick();
+    if (const char* dir = std::getenv("SAS_SCREENSHOT_DIR")) {  // what a refused and a pending edit look like
+        const auto img = ed->createComponentSnapshot(ed->getLocalBounds(), true, 1.0f);
+        juce::File(dir).createDirectory();
+        juce::FileOutputStream out(juce::File(dir).getChildFile("circuit_user_edit.png"));
+        if (out.openedOk()) {
+            out.setPosition(0);
+            out.truncate();
+            juce::PNGImageFormat().writeImageToStream(img, out);
+        }
+    }
+    page.hoverValue(-1);
+    page.applyEdits();
+    CHECK(p.userAmpStatus(4).state == UserState::Building);
+    CHECK(p.partFactor(amp, "G1_RK") > 1.0);
+    CHECK(p.partFactor(amp, kBreakingPart) == kBreakingFactor);
+    CHECK(waitForUserAmp(p, 4, 120) == UserState::Failed);  // the refused part is still there
+}

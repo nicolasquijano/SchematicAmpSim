@@ -30,6 +30,18 @@ const std::vector<std::string>& builtGainSlots() {
     return slots;
 }
 
+bool removeBlock(AmpRecipe& recipe, const std::string& instance) {
+    const auto it = std::find_if(recipe.blocks.begin(), recipe.blocks.end(), [&](const BlockInstance& b) { return b.instance == instance; });
+    if (instance.empty() || it == recipe.blocks.end()) return false;
+    recipe.blocks.erase(it);
+    const std::string part = instance + "_", tube = "T:" + instance + "_";
+    for (auto e = recipe.partFactors.begin(); e != recipe.partFactors.end();) {
+        if (e->first.rfind(part, 0) == 0 || e->first.rfind(tube, 0) == 0) e = recipe.partFactors.erase(e);
+        else ++e;
+    }
+    return true;
+}
+
 namespace {
 
 // The plugin slot of every knob of every block (by block, then by role), in signal order: the preamp blocks, then the power section. A gain
