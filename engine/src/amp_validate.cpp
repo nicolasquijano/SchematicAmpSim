@@ -37,9 +37,11 @@ constexpr double kReferenceLevelDb = -6.4486;
 // filter) times the amp's trim, in digital full scale. The factory amps' worst is 0.00126 (Bassbreaker; then JTM45 0.00090, Twin
 // 0.00045, the rest under 0.0003): 0.0026 (-52 dBFS) leaves 6.3 dB over it. A quiet built amp lifted by a big trim fails here.
 constexpr double kTrimmedHumFloor = 0.0026;
-// The most trim a built amp may take: a backstop against a dead amp (an open coupling cap gives an output near zero and a trim of
-// hundreds of dB). The factory amps need at most 28.8 dB (Jazz Clean 120; British Dual 100 24.4 dB).
-constexpr double kMaxOutputDb = 45.0;
+// The most trim a built amp may take: only a backstop against a dead amp (an open coupling cap gives an output near zero and a trim of
+// hundreds of dB); the trimmed hum above is the real guard. It is far over the factory amps' 28.8 dB (Jazz Clean 120; British Dual 100
+// 24.4 dB) because built amps are quieter: a single normal gain stage into a passive stack needs 50 to 60 dB, and the spec lets the user
+// build from one gain stage up.
+constexpr double kMaxOutputDb = 60.0;
 // After a kick (a burst of the hot signal) with every gain pot at 0.8, what is left over kSilenceFloorVolts must die away: the peak of
 // the last 0.5 s of the silence must be under this fraction of the 0.5 s before it. A squeal holds or grows (1.0 to 1.14 measured); a
 // reverb tail decays (Deluxe Reverb and Twin: 0.378, the only factory amps over the floor after the kick): 0.8 leaves 6.5 dB over them.
@@ -385,10 +387,16 @@ ValidationResult validateAmp(const AmpDef& def, const std::vector<std::string>& 
                             " V at the speaker 2 s later, and not dying away): try a cold stage or fewer stages");
     // Too quiet: the trim it needs is over the backstop, or it would lift the amp's hum over the floor.
     const double trimmedHum = quiet.out * std::pow(10.0, std::min(r.outputDb, 200.0) / 20.0);
-    if (r.outputDb > kMaxOutputDb || trimmedHum > kTrimmedHumFloor)
-        r.reasons.push_back("too quiet for its hum: use a hotter gain stage or a long-tail inverter (it needs " + fmt(r.outputDb) +
-                            " dB of level, the limit is " + fmt(kMaxOutputDb) + " dB; its hum would play at " + fmt(trimmedHum) +
-                            " of full scale, the limit is " + fmt(kTrimmedHumFloor) + ")");
+    // The reason says which of the two limits it is over.
+    if (r.outputDb > kMaxOutputDb || trimmedHum > kTrimmedHumFloor) {
+        std::string why;
+        if (trimmedHum > kTrimmedHumFloor)
+            why = "its hum would play at " + fmt(trimmedHum) + " of full scale once levelled, over the limit of " + fmt(kTrimmedHumFloor);
+        if (r.outputDb > kMaxOutputDb)
+            why += (why.empty() ? "" : "; ") + std::string("it needs ") + fmt(r.outputDb) + " dB of level, over the limit of " +
+                   fmt(kMaxOutputDb) + " dB";
+        r.reasons.push_back("too quiet for its hum: use a hotter gain stage or a long-tail inverter (" + why + ")");
+    }
     for (const auto& p : plates) {
         const double f = p.idle / rail;
         if (f < kPlateMinFraction)

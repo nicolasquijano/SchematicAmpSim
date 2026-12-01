@@ -104,7 +104,7 @@ TEST_CASE("every factory amp passes validation", "[slow]") {
         // The level method agrees with the factory levelling where the amp was levelled at the reference.
         if (!byPeak.count(id)) CHECK(std::abs(r.outputDb - def.outputDb) < 1.0);
         // Every factory amp sits inside the trim a built amp may take (the backstop against dead amps).
-        CHECK(r.outputDb < 45.0);
+        CHECK(r.outputDb < 60.0);
         ++checked;
     }
     CHECK(checked >= 30);
@@ -165,15 +165,35 @@ TEST_CASE("level matching puts a built amp at the reference") {
 }
 
 TEST_CASE("an amp too quiet for its hum is refused") {
-    // One gain stage, the Fender stack and the cathodyne: about 77 dB under the reference, so its supply hum would play far too loud once
-    // levelled.
-    const AmpDef def = buildRecipe({{"input", "high"}, {"gain", "normal"}, {"stack", "fender"}, {"master", "volume"}, {"pi", "cathodyne"}, {"power", "el34x4"}});
-    const ValidationResult r = validateAmp(def, builtGainKnobs(def));
-    std::string why;
-    for (const auto& s : r.reasons) why += "\n  " + s;
-    INFO("output_db "<< r.outputDb << why);
-    CHECK_FALSE(r.ok);
-    CHECK(why.find("too quiet for its hum: use a hotter gain stage or a long-tail inverter") != std::string::npos);
+    auto validate = [](const char* power) {
+        const AmpDef def = buildRecipe({{"input", "high"}, {"gain", "normal"}, {"stack", "fender"}, {"master", "volume"}, {"pi", "cathodyne"}, {"power", power}});
+        return validateAmp(def, builtGainKnobs(def));
+    };
+    const std::string tooQuiet = "too quiet for its hum: use a hotter gain stage or a long-tail inverter";
+    // One gain stage, the Fender stack and the cathodyne into two EL84s: it needs about 53 dB of level, inside the 60 dB backstop, but
+    // its supply hum would play far too loud once levelled. The hum floor refuses it on its own.
+    {
+        const ValidationResult r = validate("el84x2");
+        std::string why;
+        for (const auto& s : r.reasons) why += "\n  " + s;
+        INFO("el84x2: output_db " << r.outputDb << why);
+        CHECK(r.outputDb < 60.0);
+        CHECK_FALSE(r.ok);
+        CHECK(why.find(tooQuiet) != std::string::npos);
+        CHECK(why.find("its hum would play at") != std::string::npos);
+        CHECK(why.find("dB of level, over the limit") == std::string::npos);
+    }
+    // The same into four EL34s: about 77 dB under the reference, over the backstop as well as the hum floor.
+    {
+        const ValidationResult r = validate("el34x4");
+        std::string why;
+        for (const auto& s : r.reasons) why += "\n  " + s;
+        INFO("el34x4: output_db " << r.outputDb << why);
+        CHECK_FALSE(r.ok);
+        CHECK(why.find(tooQuiet) != std::string::npos);
+        CHECK(why.find("its hum would play at") != std::string::npos);
+        CHECK(why.find("dB of level, over the limit of 60 dB") != std::string::npos);
+    }
 }
 
 TEST_CASE("an amp that squeals once it has been played is refused") {

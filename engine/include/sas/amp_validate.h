@@ -10,8 +10,8 @@
 //    pot at 0.8, what is left over that floor dies away (no squeal, no motorboating: a reverb tail decays, a squeal holds or grows);
 //  - a hot input (a 0.3 V 220 Hz sine) at every grid position runs with zero Newton failures (and so does everything else it plays);
 //  - every gain stage's plate (a triode whose plate is not a supply node) idles inside 5..95 % of the preamp rail;
-//  - the amp is not too quiet: the trim it needs stays under +45 dB, and its hum at the defaults, lifted by that trim, stays under a
-//    floor ("too quiet for its hum: use a hotter gain stage or a long-tail inverter").
+//  - the amp is not too quiet: its hum at the defaults, lifted by the trim it needs, stays under a floor, and the trim stays under +60 dB
+//    (a backstop against dead amps) ("too quiet for its hum: use a hotter gain stage or a long-tail inverter").
 // Each failure adds a reason in plain English that names the stage. It also measures:
 //  - the level: the output at the reference input of tests/test_chain.cpp's loudness test gives `outputDb`, the trim that puts the amp at
 //    the factory reference;
