@@ -7,6 +7,7 @@
 
 #include "sas/amp.h"
 #include "sas/amp_builder.h"
+#include "sas/netlist.h"
 #include "sas/poweramp.h"
 #include "sas/preamp.h"
 
@@ -393,4 +394,74 @@ TEST_CASE("every catalogue variant alone converges") {
             REQUIRE(sine > 10.0 * silent);
             REQUIRE(sine > 1e-3);
         }
+}
+
+TEST_CASE("the cathode follower's output sits at 0 V DC wherever it is placed") {
+    const BlockCatalogue& cat = embeddedBlocks();
+    // The follower before a gain stage (its output on a bare grid) and straight into the master pot (no stack to block its DC).
+    // `junction`: the node joining the follower's out to the next block's in (named after the next block's instance).
+    struct Case { std::vector<std::pair<std::string, std::string>> blocks; std::string junction; };
+    const std::vector<Case> cases{
+        {{{"input", "high"}, {"follower", "cf"}, {"gain", "normal"}, {"stack", "marshall"}, {"master", "volume"}, {"pi", "longtail"},
+          {"power", "el34x4"}},
+         "B3_in"},
+        {{{"input", "high"}, {"gain", "normal"}, {"follower", "cf"}, {"master", "volume"}, {"pi", "longtail"}, {"power", "el34x4"}},
+         "B4_in"}};
+    for (const Case& c : cases) {
+        AmpRecipe r;
+        r.id = "6f1c2d4e-0000-4000-8000-000000000004";
+        r.name = "Follower before " + c.junction;
+        int n = 1;
+        for (const auto& [kind, id] : c.blocks) {
+            const BlockVariantDef* def = cat.find(kind, id, 0);
+            REQUIRE(def != nullptr);
+            r.blocks.push_back({"B" + std::to_string(n++), kind, id, def->version});
+        }
+        const AmpBuildResult result = buildAmp(r, cat);
+        INFO(r.name);
+        INFO(result.error);
+        REQUIRE(result.ok);
+        const AmpDef def = loadBuiltAmp(result);
+
+        // The preamp's netlists in the solver's order (first netlist, then the stages); the junction's node in each one that has it.
+        std::vector<std::string> texts{def.preamp.netlistText};
+        for (const auto& s : def.preamp.stages) texts.push_back(s.netlistText);
+        std::vector<std::pair<std::size_t, Node>> at;
+        for (std::size_t i = 0; i < texts.size(); ++i) {
+            const ParsedNetlist net = parseNetlist(texts[i]);
+            if (net.nodes.count(c.junction)) at.emplace_back(i, net.node(c.junction));
+        }
+        REQUIRE(!at.empty());
+
+        auto run = [&](double volts, bool checkDc) {
+            FullAmp amp(def, 48000.0);
+            std::vector<double> knobs;
+            for (const auto& k : def.preamp.knobs) knobs.push_back(k.def);
+            amp.setKnobs(knobs, def.power.presenceDefault);
+            const double w = 2.0 * 3.14159265358979 * 220.0 / 48000.0;
+            double re = 0.0, im = 0.0;
+            bool finite = true;
+            for (int i = 0; i < 24000; ++i) {
+                const double out = amp.process(volts * std::sin(w * i));
+                finite = finite && std::isfinite(out);
+                if (i >= 12000) {
+                    re += out * std::cos(w * i);
+                    im += out * std::sin(w * i);
+                }
+            }
+            REQUIRE(amp.newtonFailures() == 0);
+            REQUIRE(finite);
+            if (checkDc)  // after 0.5 s at rest the junction holds its DC level
+                for (const auto& [stage, node] : at) {
+                    const double dc = amp.pre().solver(stage).voltage(node);
+                    INFO("DC at " << c.junction << " in preamp netlist " << stage << ": " << dc << " V");
+                    CHECK(std::abs(dc) < 1.0);
+                }
+            return 2.0 * std::sqrt(re * re + im * im) / 12000.0;
+        };
+        const double silent = run(0.0, true), sine = run(0.1, false);
+        INFO("220 Hz: silent " << silent << " V, sine " << sine << " V");
+        REQUIRE(sine > 10.0 * silent);
+        REQUIRE(sine > 1e-3);
+    }
 }

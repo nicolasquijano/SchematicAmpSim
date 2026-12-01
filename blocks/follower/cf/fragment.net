@@ -1,13 +1,17 @@
-* A 12AX7 cathode follower: V2B of the JCM800 2203 (plate on the HT, R13 100k cathode load; the output is the cathode, which drives
-* the tone stack straight, as in the 2203).
-* Departure from the 2203: there V2B's grid is wired straight to V2A's plate (about 200 V). A block can follow any gain block, whose
-* output is its GAIN pot's wiper (at 0 V), so here the grid is fed through CI 0.022u (the 2203's coupling value) and biased to about
-* half the HT by RB1 / RB2 (1M / 1M) from a node decoupled as the gain blocks' supply (RD 10k, CD 50u). The cathode sits near half the
-* HT too: the block must be followed by a block that blocks DC at its input (every tone stack does).
+* A 12AX7 cathode follower: V2B of the JCM800 2203 (plate on the HT, R13 100k cathode load; the cathode is the follower's output).
+* Departures from the 2203, so the block can sit anywhere and its ports are at 0 V DC like every other preamp block's:
+*  - in, there V2B's grid is wired straight to V2A's plate (about 200 V). Here a gain block's output is its GAIN pot's wiper (at 0 V),
+*    so the grid is fed through CI 0.022u (the 2203's coupling value) and biased to about half the HT by RB1 / RB2 (1M / 1M) from a
+*    node decoupled as the gain blocks' supply (RD 10k, CD 50u);
+*  - out, the 2203's cathode drives the tone stack straight (DC on the stack's caps). Here the cathode (near half the HT) goes out
+*    through CO 1u with RL 1M to ground, so the out port sits at 0 V DC: a gain stage's grid or the master pot can follow too. Into a
+*    stack's input (33k and up) 1u cuts below about 5 Hz, so the tone is the same.
 C $CI in $g 0.022u
 R $RD x $b 10k
 C $CD $b 0 50u
 R $RB1 $b $g 1M
 R $RB2 $g 0 1M
-T $V $g x out 12AX7
-R $R13 out 0 100k
+T $V $g x $k 12AX7
+R $R13 $k 0 100k
+C $CO $k out 1u
+R $RL out 0 1M

@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" width="230" height="360" viewBox="0 0 230 360">
+<svg xmlns="http://www.w3.org/2000/svg" width="260" height="360" viewBox="0 0 260 360">
 <defs>
 <linearGradient id="$grad1" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#f0d27a"/><stop offset="1" stop-color="#a67c2e"/></linearGradient>
 <linearGradient id="$grad2" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#e6c98c"/><stop offset="1" stop-color="#a88a52"/></linearGradient>
@@ -8,7 +8,7 @@
 <radialGradient id="$grad5" cx="130" cy="266" r="16" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#ffb347" stop-opacity="0.95"/><stop offset="1" stop-color="#c1441a" stop-opacity="0"/></radialGradient>
 <linearGradient id="$grad6" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#3a332a"/><stop offset="1" stop-color="#16130f"/></linearGradient>
 </defs>
-<path id="wire_$STAGE" d="M0,250 H34 M46,250 H98 M130,292 V304 M130,298 H200 V250 H230" fill="none" stroke="#6b5c44" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
+<path id="wire_$STAGE" d="M0,250 H34 M46,250 H98 M130,292 V304 M130,298 H164 M176,298 H230 V250 H260 M210,298 V304" fill="none" stroke="#6b5c44" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
 <path id="wire_static_$" d="M130,218 V40 M30,40 V52 M30,88 V100 H90 V112 M90,124 V136 M60,100 V160 M60,196 V250 M60,250 V264 M60,300 V310" fill="none" stroke="#5a4d3a" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
 <rect id="cap_$CIa" x="34" y="232" width="4" height="36" rx="1" fill="url(#$grad1)" stroke="#5a4630" stroke-width="0.8"/>
 <rect id="cap_$CIb" x="42" y="232" width="4" height="36" rx="1" fill="url(#$grad1)" stroke="#5a4630" stroke-width="0.8"/>
@@ -39,4 +39,11 @@
 <path id="res_$R13_bands" d="M123,312 H137 M123,318 H137 M123,324 H137" fill="none" stroke="#7a3b1f" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
 <ellipse id="valL_6_100k@R:$R13" cx="142" cy="324" rx="1" ry="1" fill="none" stroke="none"/>
 <path id="ground_$130_340" d="M122,340 H138 M125.2,345 H134.8 M128,350 H132" fill="none" stroke="#8c7a55" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+<rect id="cap_$COa" x="164" y="280" width="4" height="36" rx="1" fill="url(#$grad1)" stroke="#5a4630" stroke-width="0.8"/>
+<rect id="cap_$COb" x="172" y="280" width="4" height="36" rx="1" fill="url(#$grad1)" stroke="#5a4630" stroke-width="0.8"/>
+<ellipse id="valC_7_1u@C:$CO" cx="170" cy="274" rx="1" ry="1" fill="none" stroke="none"/>
+<rect id="res_$RL" x="203" y="304" width="14" height="36" rx="3" fill="url(#$grad2)" stroke="#5a4630" stroke-width="1"/>
+<path id="res_$RL_bands" d="M203,312 H217 M203,318 H217 M203,324 H217" fill="none" stroke="#7a3b1f" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<ellipse id="valL_8_1M@R:$RL" cx="222" cy="324" rx="1" ry="1" fill="none" stroke="none"/>
+<path id="ground_$210_340" d="M202,340 H218 M205.2,345 H214.8 M208,350 H212" fill="none" stroke="#8c7a55" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
 </svg>

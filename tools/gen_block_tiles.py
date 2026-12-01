@@ -280,8 +280,9 @@ def draw_diodes(t):
 
 
 def draw_follower(t):
-    """Coupling cap, the bias divider from a decoupled node, the tube with its plate on the rail and the output on the cathode."""
-    t.signal.append('M0,250 H34 M46,250 H98 M130,292 V304 M130,298 H200 V250 H{W}')
+    """Coupling cap, the bias divider from a decoupled node, the tube with its plate on the rail, the output from the cathode through
+    CO with its leak RL."""
+    t.signal.append('M0,250 H34 M46,250 H98 M130,292 V304 M130,298 H164 M176,298 H230 V250 H{W} M210,298 V304')
     cap_s(t, 40, Y, 'CI')
     t.path('rail_$', 'M10,40 H200', RAIL, 2, extra=' stroke-dasharray="6 5"')
     t.static.append('M130,218 V40 M30,40 V52 M30,88 V100 H90 V112 M90,124 V136 M60,100 V160 M60,196 V250 M60,250 V264 M60,300 V310')
@@ -294,6 +295,9 @@ def draw_follower(t):
     tube(t, 130, Y, '$KEY', '$STAGE', t.tubes['V'])
     res_v(t, 130, 304, 'R13', 'L')
     gnd(t, 130, 340)
+    cap_s(t, 170, 298, 'CO')
+    res_v(t, 210, 304, 'RL', 'L')
+    gnd(t, 210, 340)
 
 
 def draw_fender(t):
@@ -374,7 +378,7 @@ def draw_no_master(t):
 
 
 KINDS = {'input': (draw_input, 130), 'gain': (draw_gain, 290), 'stack': (draw_stack, 260), 'master': (draw_master, 140),
-         'pi': (draw_pi, 290), 'power': (draw_power, 440), 'follower': (draw_follower, 230)}
+         'pi': (draw_pi, 290), 'power': (draw_power, 440), 'follower': (draw_follower, 260)}
 # Variants whose topology differs from their kind's first one.
 VARIANTS = {('gain', 'diodes'): (draw_diodes, 390), ('stack', 'fender'): (draw_fender, 260), ('stack', 'vox'): (draw_vox, 260),
             ('stack', 'hiwatt'): (draw_hiwatt, 290), ('stack', 'baxandall'): (draw_baxandall, 290),
