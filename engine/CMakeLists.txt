@@ -87,6 +87,7 @@ add_library(sas_engine STATIC
   src/amp_def.cpp
   src/amp_blocks.cpp
   src/amp_builder.cpp
+  src/amp_validate.cpp
   src/preamp.cpp
   src/vibrato.cpp
   src/spring.cpp
