@@ -1,7 +1,7 @@
 * The JCM800 2203 power amp: fixed bias, four EL34 as two parallel pairs (stoppers 5.6k/2, screens 1k/2), the C2668 output
 * transformer (1.9k plate to plate, 3.5 H per half) with its 16/8/4 ohm secondary, and the HT supply. in is the first phase from the
 * phase inverter, db the second; a the HT, bk the feedback tap; t16 the 16 ohm output.
-*@power {"ht_source":"VHT","ht_node":"a","load_resistor":"$RLOAD","transformer_parasitics":{"primary_pf":150,"core_loss_ohms":40000},"bias":{"source":"VBIAS","idle_resistors":["$DCR_PT","$DCR_PB"],"tubes_per_half":2},"tubes":[{"name":"EL34","model":"EL34","pmax_w":25.0,"bias_scale":1.0}],"supply":{"mains_hz":50,"vac_peak":538,"rect_source_ohms":42,"ht_dc_source":490,"rect_drop":1.4,"reservoir_farads":100e-6,"tie_ohms":1.0,"settle_seconds":0.15}}
+*@power {"ht_source":"VHT","ht_node":"a","load_resistor":"$RLOAD","transformer_parasitics":{"primary_pf":150,"core_loss_ohms":40000},"bias":{"source":"VBIAS","idle_resistors":["$DCR_PT","$DCR_PB"],"tubes_per_half":2},"tubes":[{"name":"EL34","model":"EL34","pmax_w":25.0,"bias_scale":1.0},{"name":"6L6GC","model":"6L6GCDS","pmax_w":30.0,"bias_scale":1.1496},{"name":"6550","model":"6550DS","pmax_w":35.0,"bias_scale":1.3987}],"supply":{"mains_hz":50,"vac_peak":538,"rect_source_ohms":42,"ht_dc_source":490,"rect_drop":1.4,"reservoir_farads":100e-6,"tie_ohms":1.0,"settle_seconds":0.15}}
 S VHT a 1 490
 S VBIAS $nb 54k -93.6
 R $R24 in $bias 220k

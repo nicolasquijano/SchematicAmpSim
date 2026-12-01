@@ -1,0 +1,9 @@
+{
+  "label": "2 x 6V6GT",
+  "version": 1,
+  "in": "in",
+  "out": "t8",
+  "knobs": [],
+  "supply_ma": 0,
+  "input_load": ""
+}

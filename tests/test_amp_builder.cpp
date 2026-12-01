@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <random>
 #include <set>
 #include <stdexcept>
 
@@ -332,8 +333,8 @@ TEST_CASE("every catalogue variant alone converges") {
         {"follower", {"", "cf"}},
         {"stack", {"marshall", "fender", "vox", "hiwatt", "baxandall"}},
         {"master", {"volume", "none"}},
-        {"pi", {"longtail"}},
-        {"power", {"el34x4"}}};
+        {"pi", {"longtail", "cathodyne"}},
+        {"power", {"el34x4", "el34x2", "6l6gcx2", "6l6gcx4", "el84x2", "el84x4", "6v6x2", "kt88x2", "kt88x4"}}};
     for (const auto& [kind, ids] : catalogue) {
         std::vector<std::string> have;
         for (const auto* v : cat.variants(kind)) have.push_back(v->id);
@@ -463,5 +464,133 @@ TEST_CASE("the cathode follower's output sits at 0 V DC wherever it is placed") 
         INFO("220 Hz: silent " << silent << " V, sine " << sine << " V");
         REQUIRE(sine > 10.0 * silent);
         REQUIRE(sine > 1e-3);
+    }
+}
+
+namespace {
+
+AmpRecipe recipeOf(const BlockCatalogue& cat, const std::string& name, const std::vector<std::pair<std::string, std::string>>& blocks) {
+    AmpRecipe r;
+    r.id = "6f1c2d4e-0000-4000-8000-000000000005";
+    r.name = name;
+    int n = 1;
+    for (const auto& [kind, id] : blocks) {
+        const BlockVariantDef* def = cat.find(kind, id, 0);
+        INFO(kind + "/" + id);
+        REQUIRE(def != nullptr);
+        r.blocks.push_back({"B" + std::to_string(n++), kind, id, def->version});
+    }
+    return r;
+}
+
+std::string describe(const std::vector<std::pair<std::string, std::string>>& blocks) {
+    std::string s;
+    for (const auto& [kind, id] : blocks) s += (s.empty() ? "" : " > ") + kind + "/" + id;
+    return s;
+}
+
+// The built amp with its default knobs, `seconds` of a 220 Hz sine at `volts`: every netlist solves (no Newton failure) and the output stays
+// finite. `watch` (nodes of the preamp): returns the largest |voltage| each one reached over the second half of the run (after the
+// power-up transient), read in the last netlist that has it (the block's own; an earlier one only holds its linear input load).
+std::vector<double> converges(const AmpDef& def, double volts, double seconds, const std::vector<std::string>& watch = {}) {
+    std::vector<std::string> texts{def.preamp.netlistText};
+    for (const auto& s : def.preamp.stages) texts.push_back(s.netlistText);
+    std::vector<std::pair<std::size_t, Node>> at;
+    for (const auto& name : watch) {
+        at.emplace_back(texts.size(), Node{});
+        for (std::size_t i = 0; i < texts.size(); ++i) {
+            const ParsedNetlist net = parseNetlist(texts[i]);
+            if (net.nodes.count(name)) at.back() = {i, net.node(name)};
+        }
+        INFO(name);
+        REQUIRE(at.back().first < texts.size());
+    }
+    FullAmp amp(def, 48000.0);
+    std::vector<double> knobs;
+    for (const auto& k : def.preamp.knobs) knobs.push_back(k.def);
+    amp.setKnobs(knobs, def.power.presenceDefault);
+    const double w = 2.0 * 3.14159265358979 * 220.0 / 48000.0;
+    bool finite = true;
+    std::vector<double> peak(watch.size(), 0.0);
+    for (int i = 0, n = int(seconds * 48000.0); i < n; ++i) {
+        finite = finite && std::isfinite(amp.process(volts * std::sin(w * i)));
+        if (2 * i >= n)
+            for (std::size_t k = 0; k < at.size(); ++k) peak[k] = std::max(peak[k], std::abs(amp.pre().solver(at[k].first).voltage(at[k].second)));
+    }
+    CHECK(amp.newtonFailures() == 0);
+    CHECK(finite);
+    return peak;
+}
+
+}  // namespace
+
+TEST_CASE("sampled block combinations build and converge or are refused with a reason") {
+    const BlockCatalogue& cat = embeddedBlocks();
+    const std::vector<std::string> inputs{"high", "low"}, gains{"normal", "cold", "hot", "diodes"},
+        stacks{"marshall", "fender", "vox", "hiwatt", "baxandall"}, masters{"volume", "none"}, pis{"longtail", "cathodyne"},
+        powers{"el34x4", "el34x2", "6l6gcx2", "6l6gcx4", "el84x2", "el84x4", "6v6x2", "kt88x2", "kt88x4"};
+    // A fixed seed and std::mt19937 (its sequence is fixed by the standard): the same 60 recipes on every machine. The first 18 pair every
+    // phase inverter with every power block; stack and gain-stage count run through all 25 pairs; the rest is drawn.
+    std::mt19937 rng(20261201u);
+    auto pick = [&](const std::vector<std::string>& v) { return v[rng() % v.size()]; };
+    int built = 0, refused = 0;
+    for (int i = 0; i < 60; ++i) {
+        std::vector<std::pair<std::string, std::string>> blocks{{"input", pick(inputs)}};
+        const int stages = 1 + (i / 5) % 5;
+        const int follower = rng() % 3 == 0 ? int(rng() % stages) : -1;  // a cathode follower after this gain stage, in one recipe of three
+        for (int g = 0; g < stages; ++g) {
+            blocks.push_back({"gain", pick(gains)});
+            if (g == follower) blocks.push_back({"follower", "cf"});
+        }
+        blocks.push_back({"stack", stacks[std::size_t(i) % stacks.size()]});
+        blocks.push_back({"master", pick(masters)});
+        blocks.push_back({"pi", i < 18 ? pis[std::size_t(i) % 2] : pick(pis)});
+        blocks.push_back({"power", i < 18 ? powers[std::size_t(i) / 2] : pick(powers)});
+
+        const AmpRecipe r = recipeOf(cat, "Sweep " + std::to_string(i), blocks);
+        const AmpBuildResult result = buildAmp(r, cat);
+        INFO("recipe " << i << ": " << describe(blocks));
+        if (!result.ok) {
+            INFO("refused: " << result.error);
+            CHECK(!result.error.empty());
+            ++refused;
+            continue;
+        }
+        ++built;
+        converges(loadBuiltAmp(result), 0.1, 0.25);
+    }
+    INFO(built << " built, " << refused << " refused");
+    CHECK(built >= 30);
+
+    // The clipping diodes behind another gain stage, driven hard (0.3 V): they conduct (their node is held well below the block input) and every
+    // netlist still solves.
+    for (const auto& pi : pis) {
+        const std::vector<std::pair<std::string, std::string>> blocks{{"input", "high"}, {"gain", "hot"}, {"gain", "diodes"}, {"stack", "marshall"},
+                                                                      {"master", "volume"}, {"pi", pi}, {"power", "el34x4"}};
+        const AmpBuildResult result = buildAmp(recipeOf(cat, "Diodes behind a gain stage", blocks), cat);
+        INFO(describe(blocks));
+        INFO(result.error);
+        REQUIRE(result.ok);
+        const auto peak = converges(loadBuiltAmp(result), 0.3, 0.25, {"B3_in", "B3_g"});
+        INFO("peaks: block input " << peak[0] << " V, diodes' node " << peak[1] << " V");
+        CHECK(peak[1] > 1.0);
+        CHECK(peak[1] < 0.5 * peak[0]);  // without the diodes the node follows the input (only 56p behind 27k)
+    }
+
+    // The two-knob stacks: the loaded amp has treble and bass, and no middle.
+    for (const char* stack : {"vox", "baxandall"}) {
+        const std::vector<std::pair<std::string, std::string>> blocks{{"input", "high"}, {"gain", "normal"}, {"stack", stack},
+                                                                      {"master", "volume"}, {"pi", "longtail"}, {"power", "el34x4"}};
+        const AmpBuildResult result = buildAmp(recipeOf(cat, std::string("Two knobs ") + stack, blocks), cat);
+        INFO(stack);
+        INFO(result.error);
+        REQUIRE(result.ok);
+        const AmpDef def = loadBuiltAmp(result);
+        std::set<std::string> names;
+        for (const auto& k : def.preamp.knobs) names.insert(k.name);
+        CHECK(names.count("treble") == 1);
+        CHECK(names.count("bass") == 1);
+        CHECK(names.count("middle") == 0);
+        CHECK_THROWS(def.knobIndex("middle"));
     }
 }

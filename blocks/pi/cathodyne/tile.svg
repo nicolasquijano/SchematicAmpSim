@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="372" height="360" viewBox="0 0 372 360">
+<defs>
+<linearGradient id="$grad1" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#f0d27a"/><stop offset="1" stop-color="#a67c2e"/></linearGradient>
+<radialGradient id="$grad2" cx="130" cy="250" r="32" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#463d30"/><stop offset="1" stop-color="#14110d"/></radialGradient>
+<radialGradient id="$grad3" cx="130" cy="266" r="16" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#ffb347" stop-opacity="0.95"/><stop offset="1" stop-color="#c1441a" stop-opacity="0"/></radialGradient>
+<linearGradient id="$grad4" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#3a332a"/><stop offset="1" stop-color="#16130f"/></linearGradient>
+<linearGradient id="$grad5" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#e6c98c"/><stop offset="1" stop-color="#a88a52"/></linearGradient>
+</defs>
+<path id="wire_$STAGE" d="M0,250 H34 M46,250 H98 M130,218 V160 H194 M206,160 H260 V250 H372 M130,292 V320 H194 M206,320 H240" fill="none" stroke="#6b5c44" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
+<path id="wire_static_$" d="M300,40 H308 M344,40 H352 M300,100 H308 M344,100 H352 M300,160 H308 M344,160 H352 M300,310 H308 M344,310 H352" fill="none" stroke="#5a4d3a" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<rect id="cap_$C2a" x="34" y="232" width="4" height="36" rx="1" fill="url(#$grad1)" stroke="#5a4630" stroke-width="0.8"/>
+<rect id="cap_$C2b" x="42" y="232" width="4" height="36" rx="1" fill="url(#$grad1)" stroke="#5a4630" stroke-width="0.8"/>
+<ellipse id="valC_1_0.1u@C:$C2" cx="40" cy="226" rx="1" ry="1" fill="none" stroke="none"/>
+<ellipse id="tube_$KEY-12AX7" cx="130" cy="250" rx="32" ry="32" fill="url(#$grad2)" stroke="#a08b63" stroke-width="2"/>
+<rect id="plate_$KEY" x="118" y="225" width="24" height="6" rx="1" fill="#9a917d" stroke="#5a5446" stroke-width="1"/>
+<path id="grid_$KEY" d="M112,250 H148" fill="none" stroke="#cdbd92" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="3 3"/>
+<ellipse id="glow_$STAGE" cx="130" cy="266" rx="16" ry="10" fill="url(#$grad3)" stroke="none" stroke-width="1"/>
+<path id="filament_$KEY" d="M122,266 H138" fill="none" stroke="#ffae42" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+<path id="shine_$KEY" d="M108,238 A26,26 0 0 1 124,224" fill="none" stroke="#ffffff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" opacity="0.35"/>
+<rect id="base_$KEY" x="114" y="278" width="32" height="14" rx="3" fill="url(#$grad4)" stroke="#5a4d3a" stroke-width="1"/>
+<rect id="cap_$C3a" x="194" y="142" width="4" height="36" rx="1" fill="url(#$grad1)" stroke="#5a4630" stroke-width="0.8"/>
+<rect id="cap_$C3b" x="202" y="142" width="4" height="36" rx="1" fill="url(#$grad1)" stroke="#5a4630" stroke-width="0.8"/>
+<ellipse id="valC_2_0.1u@C:$C3" cx="200" cy="136" rx="1" ry="1" fill="none" stroke="none"/>
+<rect id="cap_$C4a" x="194" y="302" width="4" height="36" rx="1" fill="url(#$grad1)" stroke="#5a4630" stroke-width="0.8"/>
+<rect id="cap_$C4b" x="202" y="302" width="4" height="36" rx="1" fill="url(#$grad1)" stroke="#5a4630" stroke-width="0.8"/>
+<ellipse id="valC_3_0.1u@C:$C4" cx="200" cy="296" rx="1" ry="1" fill="none" stroke="none"/>
+<ellipse id="tap_db_$" cx="244" cy="320" rx="4" ry="4" fill="#7a6a4c" stroke="none" stroke-width="1"/>
+<rect id="res_$R1M" x="308" y="33" width="36" height="14" rx="3" fill="url(#$grad5)" stroke="#5a4630" stroke-width="1"/>
+<path id="res_$R1M_bands" d="M316,33 V47 M322,33 V47 M328,33 V47" fill="none" stroke="#7a3b1f" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<ellipse id="valC_4_1M@R:$R1M" cx="326" cy="66" rx="1" ry="1" fill="none" stroke="none"/>
+<rect id="res_$RPP" x="308" y="93" width="36" height="14" rx="3" fill="url(#$grad5)" stroke="#5a4630" stroke-width="1"/>
+<path id="res_$RPP_bands" d="M316,93 V107 M322,93 V107 M328,93 V107" fill="none" stroke="#7a3b1f" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<ellipse id="valC_5_56k@R:$RPP" cx="326" cy="126" rx="1" ry="1" fill="none" stroke="none"/>
+<rect id="res_$RK2B" x="308" y="153" width="36" height="14" rx="3" fill="url(#$grad5)" stroke="#5a4630" stroke-width="1"/>
+<path id="res_$RK2B_bands" d="M316,153 V167 M322,153 V167 M328,153 V167" fill="none" stroke="#7a3b1f" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<ellipse id="valC_6_1k5@R:$RK2B" cx="326" cy="186" rx="1" ry="1" fill="none" stroke="none"/>
+<rect id="res_$RK2C" x="308" y="303" width="36" height="14" rx="3" fill="url(#$grad5)" stroke="#5a4630" stroke-width="1"/>
+<path id="res_$RK2C_bands" d="M316,303 V317 M322,303 V317 M328,303 V317" fill="none" stroke="#7a3b1f" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<ellipse id="valC_7_56k@R:$RK2C" cx="326" cy="336" rx="1" ry="1" fill="none" stroke="none"/>
+</svg>

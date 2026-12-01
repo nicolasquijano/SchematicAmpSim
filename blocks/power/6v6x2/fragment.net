@@ -1,0 +1,35 @@
+* The Deluxe Reverb power amp (amps/deluxe_reverb): two 6V6GT on fixed bias from VBIAS (-30 V behind 1k with C29 22u) through the
+* R56 / R57 220k grid leaks, R60 / R61 1.5k stoppers, screens on the HT through 470 ohm, the output transformer (8k plate to plate, 10 H
+* and 60 ohm per half, 8 ohm secondary; its 4 ohm point is the feedback tap bk, so every power block feeds back from its 4 ohm point),
+* and the Deluxe's supply: R67 10k + C34 22u, then R68 10k + C35 22u to the rail x. in is the first phase from the phase inverter, db the
+* second; a the HT (the reservoir).
+*@power {"ht_source":"VHT","ht_node":"a","load_resistor":"$RLOAD","transformer_parasitics":{"primary_pf":150,"core_loss_ohms":168000},"bias":{"source":"VBIAS","idle_resistors":["$DCR_PT","$DCR_PB"],"tubes_per_half":1},"tubes":[{"name":"6V6GT","model":"6V6GT","pmax_w":14.0,"bias_scale":1.0}],"supply":{"mains_hz":60,"vac_peak":474,"rect_source_ohms":60,"ht_dc_source":394,"rect_drop":15,"rect_tube":{"volts":30,"amps":0.2},"reservoir_farads":69e-6,"tie_ohms":15,"settle_seconds":0.15}}
+S VHT a 15 394
+S VBIAS $cbias 1k -30
+C $C29 $cbias 0 22u
+R $R56 in $cbias 220k
+R $R57 db $cbias 220k
+R $R60 in $g1 1k5
+R $R61 db $g2 1k5
+P $V7 $g1 $pt $s1 0 6V6GT 1
+P $V8 $g2 $pbm $s2 0 6V6GT 1
+R $R62 a $s1 470
+R $R63 a $s2 470
+R $DCR_PT $pt $npt 60
+R $DCR_PB $pbm $npb 60
+.param n8 = 2*1/sqrt(8000/8)
+.xfmr $OT L=10 SAT=1.7
+  W $npt a 1 pri
+  W a $npb 1 pri
+  W t8 bk 0.2929*n8 sec
+  W bk 0 0.7071*n8 sec
+  K pri pri 0.9998
+  K pri sec 0.9993
+  K sec sec 0.9998
+.end
+R $RLOAD t8 0 8
+R $R67 a $y 10k
+C $C34 $y 0 22u
+R $R68 $y x 10k
+C $C35 x 0 22u
+R $RPREAMP x 0 52k

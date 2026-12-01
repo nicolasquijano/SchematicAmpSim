@@ -1,0 +1,35 @@
+* The '65 Twin Reverb power amp (amps/twin_65) with four 6L6GC as two parallel pairs: fixed bias from VBIAS (-47.5 V behind 1k with C36 22u) through the
+* R44 / R45 220k grid leaks, 1.5k stoppers (two in parallel per side), screens on the HT through 470 ohm (each tube), the output transformer at the Twin's load per tube
+* (2100 plate to plate, 5 H and 35 ohm per half; the Twin's single 4 ohm secondary is wound here as 8 ohm with the 4 ohm point as the
+* feedback tap bk, so every power block feeds back from its 4 ohm point), and the Twin's supply: R67 1k + C33 22u, then R68 4.7k + C34 22u to
+* the rail x. in is the first phase from the phase inverter, db the second; a the HT (the reservoir).
+*@power {"ht_source":"VHT","ht_node":"a","load_resistor":"$RLOAD","transformer_parasitics":{"primary_pf":150,"core_loss_ohms":44000},"bias":{"source":"VBIAS","idle_resistors":["$DCR_PT","$DCR_PB"],"tubes_per_half":2},"tubes":[{"name":"6L6GC","model":"6L6GCDS","pmax_w":30.0,"bias_scale":1.0},{"name":"EL34","model":"EL34","pmax_w":25.0,"bias_scale":0.8515},{"name":"6550","model":"6550DS","pmax_w":35.0,"bias_scale":1.1933}],"supply":{"mains_hz":60,"vac_peak":478,"rect_source_ohms":35,"ht_dc_source":442,"rect_drop":1.4,"reservoir_farads":110e-6,"tie_ohms":15,"settle_seconds":0.15}}
+S VHT a 15 442
+S VBIAS $cbias 1k -47.5
+C $C36 $cbias 0 22u
+R $R44 in $cbias 220k
+R $R45 db $cbias 220k
+R $R46 in $g1 1k5/2
+R $R48 db $g2 1k5/2
+P $V7 $g1 $pt $s1 0 6L6GCDS 2
+P $V9 $g2 $pbm $s2 0 6L6GCDS 2
+R $R50 a $s1 470/2
+R $R52 a $s2 470/2
+R $DCR_PT $pt $npt 35
+R $DCR_PB $pbm $npb 35
+.param n8 = 2*1/sqrt(2100/8)
+.xfmr $OT L=5 SAT=3.7
+  W $npt a 1 pri
+  W a $npb 1 pri
+  W t8 bk 0.2929*n8 sec
+  W bk 0 0.7071*n8 sec
+  K pri pri 0.9998
+  K pri sec 0.9993
+  K sec sec 0.9998
+.end
+R $RLOAD t8 0 8
+R $R67 a $y 1k
+C $C33 $y 0 22u
+R $R68 $y x 4.7k
+C $C34 x 0 22u
+R $RPREAMP x 0 52.8k

@@ -1,0 +1,11 @@
+* The Fender 5E3 phase inverter (V2B, 12AX7 cathodyne; the Bassbreaker 18/30 uses the same 56k / 56k split): the grid on the preamp
+* through C2 0.1u with R1M 1M returned to the 1k5 / 56k cathode junction, 56k plate load from the rail x. out is the plate phase, db the
+* cathode phase, both through 0.1u; the grid leaks are the power block's. No negative feedback and no presence, as in the 5E3 (bk unused).
+C $C2 in $gp 0.1u
+R $R1M $gp $cj 1M
+T $V2B $gp $pp $kc 12AX7
+R $RPP x $pp 56k
+R $RK2B $kc $cj 1k5
+R $RK2C $cj 0 56k
+C $C3 $pp out 0.1u
+C $C4 $kc db 0.1u

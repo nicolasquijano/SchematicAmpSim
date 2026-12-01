@@ -31,7 +31,7 @@ STATIC, RAIL, GND = '#5a4d3a', '#7a6a4c', '#8c7a55'
 class Tile(Svg):
     def __init__(self, w, frag):
         super().__init__(w, H)
-        self.vals, self.tubes = frag
+        self.vals, self.tubes, self.nodes = frag
         self.boxes = []      # (what, x0, y0, x1, y1) of every part and value label
         self.signal, self.static = [], []
         self.drawn = set()   # the fragment's parts already on the drawing
@@ -69,8 +69,9 @@ class Tile(Svg):
 
 
 def read_fragment(path):
-    """name -> (R|C, value) of the fragment's resistors and capacitors, and name -> model of its tubes (names without the `$`)."""
-    vals, tubes = {}, {}
+    """name -> (R|C, value) of the fragment's resistors and capacitors, name -> model of its tubes, and name -> nodes of both (names
+    without the `$`; a pentode's nodes are grid, plate, screen, cathode)."""
+    vals, tubes, nodes = {}, {}, {}
     with open(path, encoding='utf-8') as f:
         for ln in f:
             t = ln.split()
@@ -78,11 +79,14 @@ def read_fragment(path):
                 continue
             if t[0] in ('R', 'C') and len(t) >= 5:
                 vals[t[1].lstrip('$')] = (t[0], t[4])
+                nodes[t[1].lstrip('$')] = t[2:4]
             elif t[0] == 'T' and len(t) >= 6:
                 tubes[t[1].lstrip('$')] = t[5].replace('ECC83', '12AX7')
+                nodes[t[1].lstrip('$')] = t[2:5]
             elif t[0] == 'P' and len(t) >= 7:
                 tubes[t[1].lstrip('$')] = t[6]
-    return vals, tubes
+                nodes[t[1].lstrip('$')] = t[2:6]
+    return vals, tubes, nodes
 
 
 # ---- parts, each with its box and its value ----------------------------------------------------------------------------------------------
@@ -226,12 +230,21 @@ def draw_pi(t):
     gnd(t, 50, 336)
 
 
+def stopper(t, tube_name):
+    """The grid stopper of a power tube: the resistor that ends on its grid."""
+    grid = t.nodes[tube_name][0]
+    found = [n for n, (k, _) in t.vals.items() if k == 'R' and grid in t.nodes[n]]
+    if len(found) != 1:
+        raise SystemExit('tile: the grid of %s has %d resistors (want its one stopper)' % (tube_name, len(found)))
+    return found[0]
+
+
 def draw_power(t):
     a, b = (n for n in t.tubes)
     t.signal.append('M0,250 H30 V150 H60 M96,150 H138 M24,310 H60 M96,310 H138 M170,118 V60 H300 V80 M170,278 V260 H300 M350,250 H{W}')
     tap(t, 20, 310, 'db')
-    res_h(t, 60, 150, 'R31')
-    res_h(t, 60, 310, 'R32')
+    res_h(t, 60, 150, stopper(t, a))
+    res_h(t, 60, 310, stopper(t, b))
     tube(t, 170, 150, '$KEY', '$STAGE', t.tubes[a])
     tube(t, 170, 310, '$KEY_B', '$STAGE_B', t.tubes[b])
     t.path('wire_$STAGE-ot', 'M300,80' + ' a15,15 0 0 1 0,30' * 6 + ' M350,130' + ' a15,15 0 0 0 0,30' * 4)
@@ -243,6 +256,17 @@ def draw_power(t):
     gnd(t, 372, 140)
     res_v(t, 400, 262, 'RLOAD', 'L')
     gnd(t, 400, 310)
+
+
+def draw_cathodyne(t):
+    """The input cap, the triode, the plate phase through C3 to the out wire and the cathode phase through C4 to db; the plate and cathode
+    loads and the grid return go to the row of parts."""
+    t.signal.append('M0,250 H34 M46,250 H98 M130,218 V160 H194 M206,160 H260 V250 H{W} M130,292 V320 H194 M206,320 H240')
+    cap_s(t, 40, Y, 'C2')
+    tube(t, 130, Y, '$KEY', '$STAGE', t.tubes['V2B'])
+    cap_s(t, 200, 160, 'C3')
+    cap_s(t, 200, 320, 'C4')
+    tap(t, 244, 320, 'db')
 
 
 def diode_v(t, cx, y0, name, down):
@@ -382,7 +406,7 @@ KINDS = {'input': (draw_input, 130), 'gain': (draw_gain, 290), 'stack': (draw_st
 # Variants whose topology differs from their kind's first one.
 VARIANTS = {('gain', 'diodes'): (draw_diodes, 390), ('stack', 'fender'): (draw_fender, 260), ('stack', 'vox'): (draw_vox, 260),
             ('stack', 'hiwatt'): (draw_hiwatt, 290), ('stack', 'baxandall'): (draw_baxandall, 290),
-            ('master', 'none'): (draw_no_master, 80)}
+            ('master', 'none'): (draw_no_master, 80), ('pi', 'cathodyne'): (draw_cathodyne, 290)}
 
 
 # ---- checks -----------------------------------------------------------------------------------------------------------------------------------
