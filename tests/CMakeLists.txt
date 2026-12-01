@@ -6,6 +6,7 @@ add_executable(sas_tests
   test_oversample_cab.cpp
   test_preamp.cpp
   test_amp.cpp
+  test_amp_blocks.cpp
   test_netlist.cpp
   test_embedded.cpp
   test_chain.cpp

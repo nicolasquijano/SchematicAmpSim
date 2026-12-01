@@ -72,6 +72,7 @@ endif()
 
 include(CTest)
 
+add_subdirectory(blocks)
 add_subdirectory(engine)
 add_subdirectory(amps)
 add_subdirectory(plugin)

@@ -1,0 +1,9 @@
+{
+  "label": "High input",
+  "version": 1,
+  "in": "in",
+  "out": "out",
+  "knobs": [],
+  "supply_ma": 0,
+  "input_load": ""
+}

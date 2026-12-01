@@ -85,6 +85,7 @@ add_library(sas_engine STATIC
   src/circuit.cpp
   src/netlist.cpp
   src/amp_def.cpp
+  src/amp_blocks.cpp
   src/preamp.cpp
   src/vibrato.cpp
   src/spring.cpp
@@ -105,7 +106,7 @@ add_library(sas_engine STATIC
   src/rack.cpp
   src/rack_modules.cpp)
 target_include_directories(sas_engine PUBLIC include "${CMAKE_BINARY_DIR}/generated")
-target_link_libraries(sas_engine PUBLIC nlohmann_json::nlohmann_json PRIVATE sas_nam_core)
+target_link_libraries(sas_engine PUBLIC nlohmann_json::nlohmann_json sas_blocks PRIVATE sas_nam_core)
 target_link_libraries(sas_engine INTERFACE $<TARGET_OBJECTS:sas_nam_core>)
 set_target_properties(sas_engine PROPERTIES INTERPROCEDURAL_OPTIMIZATION ON)
 target_compile_features(sas_engine PUBLIC cxx_std_20)
