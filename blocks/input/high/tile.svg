@@ -6,9 +6,9 @@
 </defs>
 <path id="wire_$STAGE" d="M0,250 H60 M96,250 H130" fill="none" stroke="#6b5c44" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
 <path id="wire_static_$" d="M30,250 V266 M30,302 V312" fill="none" stroke="#5a4d3a" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
-<rect id="res_$R2" x="60" y="243" width="36" height="14" rx="3" fill="url(#$grad1)" stroke="#5a4630" stroke-width="1"/>
-<path id="res_$R2_bands" d="M68,243 V257 M74,243 V257 M80,243 V257" fill="none" stroke="#7a3b1f" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
-<ellipse id="valC_1_68k@R:$R2" cx="78" cy="234" rx="1" ry="1" fill="none" stroke="none"/>
+<rect id="res_$RLINK" x="60" y="243" width="36" height="14" rx="3" fill="url(#$grad1)" stroke="#5a4630" stroke-width="1"/>
+<path id="res_$RLINK_bands" d="M68,243 V257 M74,243 V257 M80,243 V257" fill="none" stroke="#7a3b1f" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<ellipse id="valC_1_1@R:$RLINK" cx="78" cy="234" rx="1" ry="1" fill="none" stroke="none"/>
 <rect id="res_$R1" x="23" y="266" width="14" height="36" rx="3" fill="url(#$grad2)" stroke="#5a4630" stroke-width="1"/>
 <path id="res_$R1_bands" d="M23,274 H37 M23,280 H37 M23,286 H37" fill="none" stroke="#7a3b1f" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
 <ellipse id="valR_2_1M@R:$R1" cx="18" cy="286" rx="1" ry="1" fill="none" stroke="none"/>

@@ -159,7 +159,7 @@ def strip(t, x0, names):
 
 def draw_input(t):
     t.signal.append('M0,250 H60 M96,250 H{W}')
-    res_h(t, 60, Y, 'R2')
+    res_h(t, 60, Y, 'R2' if 'R2' in t.vals else 'RLINK')
     t.static.append('M30,250 V266 M30,302 V312')
     res_v(t, 30, 266, 'R1', 'R')
     gnd(t, 30, 312)

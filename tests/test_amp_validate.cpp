@@ -1,11 +1,14 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <map>
 #include <set>
 #include <string>
 #include <vector>
 
+#include "sas/amp.h"
 #include "sas/amp_blocks.h"
 #include "sas/amp_builder.h"
 #include "sas/amp_validate.h"
@@ -196,19 +199,42 @@ TEST_CASE("an amp too quiet for its hum is refused") {
     }
 }
 
+// What the old check would see with the gain pots at 0.8: 2 s of silence from power-up (the same knob position as the kick check, but no kick),
+// the largest speaker volts in the last half second. The same procedure as the validator's rest check except for the knobs.
+double restPeakAtHotPots(const AmpDef& def) {
+    FullAmp amp(def, 2.0 * kFs, false, true);
+    std::vector<double> knobs;
+    for (const auto& k : def.preamp.knobs) knobs.push_back(k.def);
+    for (const auto& n : builtGainKnobs(def)) knobs[def.knobIndex(n)] = 0.8;
+    amp.setKnobs(knobs, def.power.presenceDefault);
+    double peak = 0;
+    const std::size_t n = std::size_t(2.0 * 2.0 * kFs);
+    for (std::size_t i = 0; i < n; ++i) {
+        const double y = amp.process(0.0);
+        if (i >= 3 * n / 4) peak = std::max(peak, std::abs(y));
+    }
+    return peak;
+}
 TEST_CASE("an amp that squeals once it has been played is refused") {
-    // Positive feedback from the second gain stage's output back to the first grid (a monolithic build, so the two stages share a netlist)
+    // Positive feedback from the second gain stage's output back to the first grid, G1_g behind its 68k stopper (a monolithic build, so the two stages share a netlist)
     // through a resistor RFB: the smaller it is, the more loop gain. The window where the loop gain is just over 1 is only a few percent wide
-    // and moves with the blocks, so a sweep of values brackets it instead of one tuned number:
-    //  - "rest-silent" is what the old check (2 s of silence at the default knobs, the validator's "with no input at the default knobs"
-    //    reason) sees: no such reason. Such an amp can still squeal after a note with the gain pots at 0.8: that is the kick-and-decay check's
-    //    own reason ("squeals after a note"), and a value that has only this reason is one the old rest-only check could not refuse;
-    //  - a high RFB (little feedback) must be accepted, a low one (a lot) refused, and the sweep must hold at least one rest-silent value that
-    //    squeals after a note.
-    std::map<int, std::string> verdict;  // RFB in megohms -> "ok", "rest" (squeals at rest), "kick" (silent at rest, squeals after a note)
-    for (int megohms : {400, 200, 130, 125, 120, 115, 110, 105, 100, 95, 90, 80, 60, 30}) {
+    // and moves with the blocks, so a sweep of values brackets it instead of one tuned number. Per value the validator's verdict is sorted by its
+    // reasons:
+    //  - "rest": it squeals with no input at the DEFAULT knobs (step 1, gain pots at their defaults, 0.6);
+    //  - "kick": no such reason, but it squeals after a note with every gain pot at 0.8 (step 5);
+    //  - "ok": no reason.
+    // A "kick" value therefore proves that step 5 refuses something step 1 does not, but NOT that the kick is what does it: step 5 also runs
+    // with the pots at 0.8. To separate the two causes the same value is also run for 2 s of silence from power-up with the pots at 0.8 and no
+    // kick (restPeakAtHotPots, the validator's rest procedure at the kick's knobs); SAS_SQUEAL_VERBOSE=1 prints it. Measured: every "kick" value
+    // (108M and below) already squeals at rest with the pots at 0.8 (0.7 V at 108M, up to 27 V at 30M), and 109M and above are silent both
+    // ways. So the cause is the knob position, not the note, and no value of this construction is refused ONLY because of the kick (the old
+    // test's "silent for 2 s, squeals once a note has played" window, a sliver below 109M, is not reproducible any more). What the test does
+    // assert is that step 5 refuses what the default-knob rest check misses.
+    std::map<int, std::string> verdict;  // RFB in megohms -> "ok" / "rest" / "kick"
+    std::map<int, double> restHot;       // RFB in megohms -> speaker volts at rest with the pots at 0.8, no kick
+    for (int megohms : {400, 200, 130, 125, 120, 115, 110, 109, 108, 107, 106, 105, 100, 95, 90, 80, 60, 30}) {
         AmpDef def = buildRecipe({{"input", "high"}, {"gain", "normal"}, {"gain", "normal"}, {"stack", "marshall"}, {"master", "volume"}, {"pi", "longtail"}, {"power", "el34x4"}}, true);
-        def.preamp.netlistText += "\nR RFB G2_c G1_in " + std::to_string(megohms) + "M\n";
+        def.preamp.netlistText += "\nR RFB G2_c G1_g " + std::to_string(megohms) + "M\n";
         const ValidationResult r = validateAmp(def, builtGainKnobs(def));
         std::string why;
         bool atRest = false, afterNote = false;
@@ -222,13 +248,23 @@ TEST_CASE("an amp that squeals once it has been played is refused") {
         CHECK((r.ok == r.reasons.empty()));
         if (atRest || afterNote) CHECK_FALSE(r.ok);
         verdict[megohms] = atRest ? "rest" : afterNote ? "kick" : r.reasons.empty() ? "ok" : "other";
-        if (std::getenv("SAS_SQUEAL_VERBOSE")) std::printf("RFB %dM: %s (%zu reasons)%s\n", megohms, verdict[megohms].c_str(), r.reasons.size(), why.c_str());
+        restHot[megohms] = restPeakAtHotPots(def);
+        if (std::getenv("SAS_SQUEAL_VERBOSE"))
+            std::printf("RFB %dM: %s (%zu reasons), 2 s of silence with the pots at 0.8: %.3f V\n", megohms, verdict[megohms].c_str(), r.reasons.size(), restHot[megohms]);
         CHECK(verdict[megohms] != "other");
     }
-    CHECK(verdict[400] == "ok");  // well below the threshold (a tenth of the loop gain)
+    CHECK(verdict[400] == "ok");  // well below the threshold (a quarter of the loop gain of the first squealing value)
     CHECK(verdict[200] == "ok");
     CHECK(verdict[30] != "ok");   // far above it
+    // At least one value passes the default-knob rest check and is refused by step 5 (the hot pots, then the kick): step 5 catches what step 1 misses.
     bool kickOnly = false;
     for (const auto& [m, v] : verdict) kickOnly = kickOnly || v == "kick";
-    CHECK(kickOnly);  // at least one value is silent at rest and squeals once a note has played
+    CHECK(kickOnly);
+    // Why they are caught, as measured: the "kick" values are already loud at rest with the pots at 0.8 (the kick is not needed), the ok ones are
+    // quiet there too (no false alarm either way), and so is the strongest feedback (30M) loud there.
+    for (const auto& [m, v] : verdict)
+        if (v == "ok") CHECK(restHot[m] < 0.2);
+    for (const auto& [m, v] : verdict)
+        if (v == "kick") CHECK(restHot[m] > 0.2);
+    CHECK(restHot[30] > 0.2);
 }

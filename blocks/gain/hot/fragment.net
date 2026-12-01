@@ -1,5 +1,5 @@
 * A hot 12AX7 gain stage: 150k plate, 820 cathode resistor bypassed by 22u (full gain down to the lows), the supply decoupling
-* (10k, 50u), coupling cap and the GAIN pot (1M log) whose wiper is the output. RS: a 68k grid stopper (the 2203's R3), CIN: the triode's Miller capacitance behind it.
+* (10k, 50u), coupling cap and the GAIN pot (1M log) whose wiper is the output. RS: a 68k grid stopper (as the first stage after the input it is the 2203's R3, which the input block no longer carries; behind another gain stage it is a design choice, the 2203 has none there), CIN: the triode's Miller capacitance behind it.
 *@knob {"role":"gain","default":0.6,"pot":{"type":"wiper","top":"$VRT","bottom":"$VRB","total":1e6,"taper":"log"}}
 R $RS in $g 68k
 C $CIN $g 0 120p

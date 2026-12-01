@@ -1,3 +1,4 @@
-* High input jack of the JCM800 2203: R2 (1M grid leak) and R3 (68k grid stopper).
+* High input jack of the JCM800 2203: the 1M grid leak (R2). Its 68k grid stopper (R3) is the first gain block's RS, so the input does not carry it
+* (two would be 136k in front of V1A's grid). A block joins two different nodes, so RLINK, a 1 ohm link, stands for the wire.
 R $R1 in 0 1M
-R $R2 in out 68k
+R $RLINK in out 1
