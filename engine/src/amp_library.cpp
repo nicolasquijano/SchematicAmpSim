@@ -1,6 +1,8 @@
 #include "sas/amp_library.h"
 
 #include <algorithm>
+#include <cctype>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <fstream>
@@ -246,7 +248,20 @@ std::vector<LibraryEntry> AmpLibrary::list() const {
     return out;
 }
 
-AmpLibrary::SaveResult AmpLibrary::save(const AmpRecipe& recipe, bool replaceSameName) {
+bool recipeIsSavable(const AmpRecipe& recipe, std::string* why) {
+    for (const auto& [name, f] : recipe.partFactors)
+        if (!std::isfinite(f)) {
+            if (why) *why = "The part factor of " + name + " is not a finite number, so the amp could not be read back.";
+            return false;
+        }
+    return true;
+}
+
+AmpLibrary::SaveResult AmpLibrary::save(const AmpRecipe& recipe, bool replaceSameName, std::string* error) {
+    if (std::string why; !recipeIsSavable(recipe, &why)) {
+        if (error) *error = why;
+        return SaveResult::WriteFailed;
+    }
     const auto found = scan(folder_);
     fs::path target;
     for (const auto& f : found)
@@ -266,7 +281,10 @@ AmpLibrary::SaveResult AmpLibrary::save(const AmpRecipe& recipe, bool replaceSam
     std::error_code ec;
     if (target.empty()) {
         fs::create_directories(folder_, ec);
-        if (ec) return SaveResult::WriteFailed;
+        if (ec) {
+            if (error) *error = "Could not create the amp library folder: " + ec.message();
+            return SaveResult::WriteFailed;
+        }
         const std::string base = sanitiseFileName(recipe.name);
         for (int n = 1; n < 10000; ++n) {
             const fs::path candidate = folder_ / pathFromUtf8(n == 1 ? base + ".sasamp" : base + " (" + std::to_string(n) + ").sasamp");
@@ -275,14 +293,29 @@ AmpLibrary::SaveResult AmpLibrary::save(const AmpRecipe& recipe, bool replaceSam
                 break;
             }
         }
-        if (target.empty()) return SaveResult::WriteFailed;
+        if (target.empty()) {
+            if (error) *error = "Too many amps with the same file name.";
+            return SaveResult::WriteFailed;
+        }
     }
 
-    std::ofstream out(target, std::ios::binary | std::ios::trunc);
-    if (!out) return SaveResult::WriteFailed;
-    out << recipeToJson(recipe);
-    out.flush();
-    return out ? SaveResult::Saved : SaveResult::WriteFailed;
+    const fs::path temp = fs::path(target.string() + ".tmp");
+    const auto failWrite = [&](const std::string& why) {
+        std::error_code ignore;
+        fs::remove(temp, ignore);
+        if (error) *error = why;
+        return SaveResult::WriteFailed;
+    };
+    {
+        std::ofstream out(temp, std::ios::binary | std::ios::trunc);
+        if (!out) return failWrite("Could not write " + utf8Of(temp.filename()) + " in the amp library folder.");
+        out << recipeToJson(recipe);
+        out.flush();
+        if (!out) return failWrite("Could not write " + utf8Of(temp.filename()) + " (disk full or locked?).");
+    }
+    fs::rename(temp, target, ec);
+    if (ec) return failWrite("Could not replace " + utf8Of(target.filename()) + ": " + ec.message());
+    return SaveResult::Saved;
 }
 
 std::optional<AmpRecipe> AmpLibrary::load(const std::string& id, std::string* error) const {

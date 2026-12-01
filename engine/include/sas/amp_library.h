@@ -18,6 +18,10 @@ std::string recipeToJson(const AmpRecipe& recipe);
 // `catalogue` does not have. Unknown extra keys are ignored.
 std::optional<AmpRecipe> recipeFromJson(const std::string& text, std::string* error, const BlockCatalogue& catalogue = embeddedBlocks());
 
+// false (with the reason in *why) for a recipe that would not read back: a NaN or infinite part factor (JSON has no such number).
+// recipeToJson does not check; AmpLibrary::save does.
+bool recipeIsSavable(const AmpRecipe& recipe, std::string* why);
+
 // A random UUID v4, lowercase hex with dashes.
 std::string newAmpId();
 
@@ -36,7 +40,9 @@ public:
     enum class SaveResult { Saved, NameTaken, WriteFailed };
     // Same id: overwrites that id's file (keeping its file name). Same name, other id: NameTaken, unless replaceSameName (then that file's
     // content is replaced, keeping its file name). Otherwise a new file named after the amp.
-    SaveResult save(const AmpRecipe& recipe, bool replaceSameName);
+    // WriteFailed also covers a recipe with a non-finite part factor (see recipeIsSavable); `error` gets the reason. The write goes to
+    // "<file>.tmp" and is renamed over the target, so a failed save leaves the previous file as it was.
+    SaveResult save(const AmpRecipe& recipe, bool replaceSameName, std::string* error = nullptr);
 
     std::optional<AmpRecipe> load(const std::string& id, std::string* error) const;
 

@@ -1,6 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <cstdlib>
+#include <limits>
 #include <filesystem>
 #include <fstream>
 #include <set>
@@ -227,17 +228,67 @@ TEST_CASE("amp ids are UUID v4 and the default folder honours SAS_LIBRARY_DIR") 
         seen.insert(id);
     }
     CHECK(seen.size() == 20);
-
+    struct EnvGuard {  // sets SAS_LIBRARY_DIR for the test and puts the old value back
+        std::string old;
+        bool had = false;
+        static void set(const char* v) {
 #ifdef _WIN32
-    _putenv_s("SAS_LIBRARY_DIR", "C:\\sas_test_library");
+            _putenv_s("SAS_LIBRARY_DIR", v);
 #else
-    setenv("SAS_LIBRARY_DIR", "/tmp/sas_test_library", 1);
+            if (*v) setenv("SAS_LIBRARY_DIR", v, 1); else unsetenv("SAS_LIBRARY_DIR");
 #endif
+        }
+        EnvGuard() {
+            if (const char* e = std::getenv("SAS_LIBRARY_DIR")) { old = e; had = true; }
+        }
+        ~EnvGuard() { set(had ? old.c_str() : ""); }
+    } guard;
+    EnvGuard::set("sas_test_library_dir");
     CHECK(AmpLibrary::defaultFolder().generic_string().find("sas_test_library") != std::string::npos);
-#ifdef _WIN32
-    _putenv_s("SAS_LIBRARY_DIR", "");
-#else
-    unsetenv("SAS_LIBRARY_DIR");
-#endif
+    EnvGuard::set("");
     CHECK(AmpLibrary::defaultFolder().generic_string().find("Schematic Amp Sim/Amps") != std::string::npos);
+}
+
+TEST_CASE("a failed save leaves the existing file untouched and no temp file stays") {
+    TempDir dir;
+    AmpLibrary lib(dir.path);
+    const AmpRecipe a = simple("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "Keeper");
+    REQUIRE(lib.save(a, false) == AmpLibrary::SaveResult::Saved);
+    const fs::path file = lib.list()[0].path;
+    const std::string before = readFile(file);
+    for (const auto& e : fs::directory_iterator(dir.path)) CHECK(e.path().extension() == ".sasamp");
+
+    // Block the temp file's path with a directory: the temp write fails, the old file must survive.
+    fs::create_directory(fs::path(file.string() + ".tmp"));
+    AmpRecipe changed = a;
+    changed.colour = "#010203";
+    std::string error;
+    CHECK(lib.save(changed, false, &error) == AmpLibrary::SaveResult::WriteFailed);
+    CHECK_FALSE(error.empty());
+    CHECK(readFile(file) == before);
+    CHECK(lib.load(a.id, nullptr)->colour == "#c08040");
+    fs::remove(fs::path(file.string() + ".tmp"));
+
+    // Once unblocked the save works and leaves no temp file.
+    CHECK(lib.save(changed, false) == AmpLibrary::SaveResult::Saved);
+    CHECK(lib.load(a.id, nullptr)->colour == "#010203");
+    for (const auto& e : fs::directory_iterator(dir.path)) CHECK(e.path().extension() == ".sasamp");
+}
+
+TEST_CASE("a recipe with a non-finite part factor is refused and nothing is written") {
+    TempDir dir;
+    AmpLibrary lib(dir.path / "Amps");
+    for (double bad : {std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::infinity(), -std::numeric_limits<double>::infinity()}) {
+        AmpRecipe r = simple("eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee", "Broken");
+        r.partFactors["G1_CK"] = bad;
+        std::string why;
+        CHECK_FALSE(recipeIsSavable(r, &why));
+        CHECK(why.find("G1_CK") != std::string::npos);
+        std::string error;
+        CHECK(lib.save(r, false, &error) == AmpLibrary::SaveResult::WriteFailed);
+        CHECK(error.find("G1_CK") != std::string::npos);
+        CHECK(lib.list().empty());
+        CHECK_FALSE(fs::exists(dir.path / "Amps"));
+    }
+    CHECK(recipeIsSavable(realRecipe(), nullptr));
 }
