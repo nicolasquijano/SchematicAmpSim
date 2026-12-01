@@ -1,3 +1,4 @@
-* The input capacitance of the triode, repeated before a cut: the block's CIN plus the tube's own Cgk and Cgp x (1 + stage gain). The stage
-* behind a cut is driven by an ideal source, so without this the stage before the cut would not see them.
-C $CIN in 0 200p
+* The grid stopper and the capacitance behind it, repeated before a cut (the grid itself is not: the stage before the cut sees the stopper and
+* the input capacitance, the block's CIN plus the tube's own Cgk and Cgp x (1 + stage gain); the stage behind a cut is driven by an ideal source).
+R $RS in $g 68k
+C $CIN $g 0 200p

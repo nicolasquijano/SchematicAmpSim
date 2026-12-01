@@ -171,10 +171,11 @@ def draw_input(t):
 
 def draw_gain(t):
     model = t.tubes['V']
-    t.signal.append('M0,250 H78 M110,130 V218 M110,170 H184 M196,170 H240 V232 M258,250 H{W}')
-    t.static.append('M30,250 V262 M30,274 V290')
-    cap_v(t, 30, 268, 'CIN', 'L')
-    gnd(t, 30, 290)
+    t.signal.append('M0,250 H16 M52,250 H78 M110,130 V218 M110,170 H184 M196,170 H240 V232 M258,250 H{W}')
+    res_h(t, 16, Y, 'RS')
+    t.static.append('M66,250 V262 M66,274 V290')
+    cap_v(t, 66, 268, 'CIN', 'R')
+    gnd(t, 66, 290)
     tube(t, 110, Y, '$KEY', '$STAGE', model)
     res_v(t, 110, 94, 'RA', 'L')
     t.path('rail_$', 'M20,60 H50', RAIL, 2, extra=' stroke-dasharray="6 5"')

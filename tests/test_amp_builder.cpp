@@ -682,7 +682,7 @@ std::vector<double> guitarThrough(const AmpDef& def, double peak, double gainKno
         out[i] = amp.process(vin);
         if (i >= n / 2)
             for (const auto& inst : gridOf)
-                vgkMax = std::max(vgkMax, amp.pre().solver(0).voltage(net.node(inst + "_in")) - amp.pre().solver(0).voltage(net.node(inst + "_k")));
+                vgkMax = std::max(vgkMax, amp.pre().solver(0).voltage(net.node(inst + "_g")) - amp.pre().solver(0).voltage(net.node(inst + "_k")));
     }
     CHECK(amp.newtonFailures() == 0);
     if (gridPeak) *gridPeak = vgkMax;
@@ -691,19 +691,23 @@ std::vector<double> guitarThrough(const AmpDef& def, double peak, double gainKno
 
 }  // namespace
 
-// Two tiers of assertions, because a cut hides grid conduction: the stage behind a cut is driven by an ideal source, so the current its grid
+// Three tiers of assertions, because a cut hides grid conduction: the stage behind a cut is driven by an ideal source, so the current its grid
 // draws never loads the pot before it (the upstream stage only gets the linear part of the input network, see docs/PLAN_CPU.md; the hand-split
-// factory amps have the same limit, e.g. the SVT channel 2 note there). Where the grid conducts, the clipping of the split differs from the one-netlist
-// amp a little in level and a lot in the weak intermod bands.
-//  Tier A (strict: level within 0.5 dB, every band within 40 dB of the level within 1 dB): rows where no gain block behind a cut has its grid
-//   above 0.5 V under the cathode in the one-netlist amp (measured on the second half of the run). That is the 1 gain stage recipe on all six rows.
-//  Tier B (documented limit: level within 1.5 dB, bands within 20 dB of the loudest band within 7 dB): every row of the two 3-stage recipes,
-//   all of which reach a grid-cathode voltage of -0.08 V or more (grid conduction starts about there; the 0.05 V default-knob rows sit right at it).
-//  Measured (level dB / worst band within 20 dB / worst band within 40 dB / grid peak V), recipe 3 stages marshall, default knobs 0.05, 0.15, 0.3 V:
-//   +0.66/3.34/11.72/-0.01, +0.93/5.91/6.33/+0.21, +0.81/5.05/5.05/+0.35; pots 0.8: +1.09/4.35/5.99/+0.23, +0.71/5.37/5.58/+0.46, +0.71/4.43/6.25/+0.46.
-//   Fender: +0.18/1.24/7.65/-0.08, +0.21/4.19/8.65/+0.16, +0.29/3.64/10.73/+0.30; pots 0.8: +0.53/4.60/8.70/+0.18, +0.54/5.50/12.38/+0.42, +0.76/4.92/11.25/+0.46.
-//  The bounds are the worst measured value plus margin: level 1.09 -> 1.5 dB, top bands 5.91 -> 7 dB.
-//// The recipes have no gain/diodes and no follower/cf on purpose: the diodes block's load.net holds only its linear part, so a split build
+// factory amps have the same limit, e.g. the SVT channel 2 note there). The gain blocks put a 68k stopper (RS) in front of the grid, and the
+// repeated load keeps it, which is what holds most of it together. Where the grid still conducts, the split differs from the one-netlist amp a
+// little in level and in the strong bands, and more in the weak intermod bands (40 dB below the loudest).
+// Classification, by the highest grid-to-cathode voltage the gain blocks behind a cut reach in the one-netlist amp (second half of the run):
+//  Tier A (strict: level within 0.5 dB, every band within 40 dB of the level within 1 dB): below -0.5 V, i.e. no grid conducts behind a cut.
+//   That is the 1 gain stage recipe, all six rows (every row of both 3-stage recipes reaches -0.11 V or more, the onset of conduction).
+//  Tier B1 (3-stage recipes, default knobs, 0.05 / 0.15 / 0.3 V): level within 1.5 dB, bands within 20 dB of the loudest band within 2 dB,
+//   bands within 40 dB of the level within 6 dB.
+//  Tier B2 (3-stage recipes, every gain pot at 0.8): level within 2.5 dB, loudest-20 dB bands within 4.5 dB, 40 dB bands within 10.5 dB.
+//  Measured with the stoppers (level dB / worst band within 20 dB / within 40 dB / grid peak V), marshall, default 0.05, 0.15, 0.3 V:
+//   +0.33/0.58/2.75/-0.04, +0.51/0.58/2.48/+0.16, +0.67/0.70/2.78/+0.27; pots 0.8: +0.78/3.07/4.05/+0.19, +1.22/1.74/3.74/+0.39, +1.24/1.45/2.04/+0.40.
+//   Fender: +0.08/0.20/3.00/-0.11, +0.30/0.31/1.24/+0.11, +0.47/0.48/4.69/+0.23; pots 0.8: +0.67/0.78/9.24/+0.14, +0.95/1.15/7.87/+0.35, +0.96/0.98/8.56/+0.40.
+//  Each bound is the worst measured value of its tier plus at least 1 dB (worst: 0.67, 0.70, 4.69 | 1.24, 3.07, 9.24).
+//
+// The recipes have no gain/diodes and no follower/cf on purpose: the diodes block's load.net holds only its linear part, so a split build
 // differs from the one-netlist build while the diodes clip (known and accepted).
 TEST_CASE("a built amp split in stages matches its one-netlist version", "[slow]") {
     const BlockCatalogue& cat = embeddedBlocks();
@@ -747,9 +751,14 @@ TEST_CASE("a built amp split in stages matches its one-netlist version", "[slow]
                 if (grid < -0.5) {  // tier A: no grid conducts behind a cut
                     CHECK(std::abs(levelDiff) < 0.5);
                     CHECK(worst < 1.0);
-                } else {  // tier B
+                } else if (gain < 0) {  // tier B1
                     CHECK(std::abs(levelDiff) < 1.5);
-                    CHECK(worst20 < 7.0);
+                    CHECK(worst20 < 2.0);
+                    CHECK(worst < 6.0);
+                } else {  // tier B2
+                    CHECK(std::abs(levelDiff) < 2.5);
+                    CHECK(worst20 < 4.5);
+                    CHECK(worst < 10.5);
                 }
             }
     }
