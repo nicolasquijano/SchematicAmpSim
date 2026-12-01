@@ -9,3 +9,5 @@ plugin/cabs/*.wav
 
 # brainstorming mockups (superpowers)
 .superpowers/
+
+__pycache__/
