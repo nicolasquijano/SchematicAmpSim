@@ -885,6 +885,7 @@ const std::unordered_map<std::string, std::string>& chineseTable() {
     {"The version in My amps replaces this amp in the project: the changes made here are lost.", "“我的音箱”中的版本将替换项目中的此音箱：在这里做的修改会丢失。"},
     {"My amps", "我的音箱"},
     {"Could not load from My amps:", "无法从“我的音箱”载入："},
+    {"Could not read from My amps:", "“我的音箱”中无法读取："},
     };
     return table;
 }

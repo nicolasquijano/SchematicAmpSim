@@ -16,6 +16,7 @@
 #include <string>
 #include <vector>
 
+#include "UserAmpLibraryUi.h"
 #include "UserAmps.h"
 #include "sas/amp_builder.h"
 
@@ -80,9 +81,14 @@ public:
     bool updateEnabled() const { return update_.isEnabled(); }
     juce::String updateTooltip() { return update_.getTooltip(); }
     juce::String statusTooltip() { return status_.getTooltip(); }
-    // Reads which amps the library has again (the editor calls it when it reads the library for its list).
+    // The library the page checks "Update from library" against: the editor's view, shared (the page never reads the folder itself).
+    void setLibrary(const UserAmpLibraryUi::LibraryView* view) {
+        library_ = view;
+        updateLibraryButtons();
+    }
+    // The library view changed (the editor calls it after it read the library again).
     void refreshLibrary();
-    std::function<void()> onLibraryChanged;  // after a save or an update: the editor reads the library again
+    std::function<void()> onLibraryChanged;  // after a save, or an update that found the file bad: the editor reads the library again
 
     // For the tests: answers for the dialogs (none: the dialog is shown), and a replacement for the Full check.
     enum class NameClash { Replace, SaveAsNew, Cancel };
@@ -124,8 +130,7 @@ private:
     juce::Colour messageColour_;
     int messageSlot_ = -1;
     std::shared_ptr<SaveCheck> check_;  // the Full check of "Save to My amps" running; null when none
-    std::set<std::string> libraryIds_;  // the ids of the amps in the library, as last read
-    juce::uint32 libraryReadMs_ = 0;
+    const UserAmpLibraryUi::LibraryView* library_ = nullptr;  // the editor's; null: nothing is in the library
     std::optional<NameClash> nameClashAnswer_;
     std::optional<bool> updateAnswer_;
     std::function<UserAmpStatus(const sas::AmpRecipe&)> fullCheck_;

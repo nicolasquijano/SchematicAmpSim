@@ -885,6 +885,7 @@ const std::unordered_map<std::string, std::string>& japaneseTable() {
     {"The version in My amps replaces this amp in the project: the changes made here are lost.", "マイアンプの版がプロジェクト内のこのアンプを置き換えます。ここでの変更は失われます。"},
     {"My amps", "マイアンプ"},
     {"Could not load from My amps:", "マイアンプから読み込めませんでした:"},
+    {"Could not read from My amps:", "マイアンプで読めないファイル:"},
     };
     return table;
 }

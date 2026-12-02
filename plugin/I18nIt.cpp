@@ -885,6 +885,7 @@ const std::unordered_map<std::string, std::string>& italianTable() {
     {"The version in My amps replaces this amp in the project: the changes made here are lost.", "La versione in I miei ampli sostituisce questo ampli nel progetto: le modifiche fatte qui vanno perse."},
     {"My amps", "I miei ampli"},
     {"Could not load from My amps:", "Impossibile caricare da I miei ampli:"},
+    {"Could not read from My amps:", "Impossibile leggere da I miei ampli:"},
     };
     return table;
 }

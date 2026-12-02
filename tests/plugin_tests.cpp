@@ -5874,8 +5874,14 @@ TEST_CASE("a corrupt library file shows a message and the plugin keeps running",
     REQUIRE(lib.lib().save(r, false) == sas::AmpLibrary::SaveResult::Saved);
     BuilderRig rig;
     rig.se->reloadLibrary();
-    REQUIRE(rig.se->libraryEntries().size() == 1);  // the corrupt file is left out of My amps
+    REQUIRE(rig.se->libraryEntries().size() == 1);  // the corrupt file cannot be chosen...
     CHECK(rig.se->libraryEntries()[0].name == "Soon Broken");
+    {  // ...and the note under the list says which file and why, as soon as the library is read
+        INFO(rig.se->libraryMessage());
+        CHECK(rig.se->libraryMessage().startsWith(tr("Could not read from My amps:")));
+        CHECK(rig.se->libraryMessage().contains("Broken.sasamp"));
+        CHECK(rig.se->libraryMessage().contains("not valid JSON"));
+    }
     // The listed file goes bad before it is chosen.
     REQUIRE(lib.dir.getChildFile("Soon Broken.sasamp").replaceWithText("not json at all"));
     rig.se->chooseLibraryAmp(0);
@@ -5886,6 +5892,86 @@ TEST_CASE("a corrupt library file shows a message and the plugin keeps running",
     rig.se->reloadLibrary();
     CHECK(rig.se->libraryEntries().empty());
     CHECK(finiteAndAudible(run(rig.p, 20)));
+}
+
+namespace {
+
+// The text of `r` as a library file, with the first `from` replaced by `to`.
+std::string recipeTextWith(const sas::AmpRecipe& r, const std::string& from, const std::string& to) {
+    std::string text = sas::recipeToJson(r);
+    const auto at = text.find(from);
+    REQUIRE(at != std::string::npos);
+    return text.replace(at, from.size(), to);
+}
+
+juce::ListBox* findAmpList(juce::Component& c) {
+    for (auto* child : c.getChildren()) {
+        if (auto* box = dynamic_cast<juce::ListBox*>(child); box && box->getName() == "amps") return box;
+        if (auto* box = findAmpList(*child)) return box;
+    }
+    return nullptr;
+}
+
+}  // namespace
+
+TEST_CASE("a library file naming a block variant or version the plugin does not have is not loaded and says why", "[ui]") {
+    JuceInit init;
+    TempLibrary lib;
+    REQUIRE(lib.dir.createDirectory());
+    const sas::AmpRecipe r = twoStageUserRecipe("From The Future");
+    std::string file, expect;
+    SECTION("an unknown variant") {
+        file = "Ghost Variant.sasamp";
+        REQUIRE(lib.dir.getChildFile(file).replaceWithText(recipeTextWith(r, "\"normal\"", "\"ghost\"")));
+        expect = "gain/ghost";
+    }
+    SECTION("an unknown version") {
+        file = "Newer Version.sasamp";
+        REQUIRE(lib.dir.getChildFile(file).replaceWithText(recipeTextWith(r, "\"version\": 1", "\"version\": 99")));
+        expect = "version 99";
+    }
+    BuilderRig rig;
+    rig.se->reloadLibrary();
+    CHECK(rig.se->libraryEntries().empty());  // nothing to choose: the amp cannot load
+    INFO(rig.se->libraryMessage());
+    CHECK(rig.se->libraryMessage().startsWith(tr("Could not read from My amps:")));
+    CHECK(rig.se->libraryMessage().contains(juce::String(file)));
+    CHECK(rig.se->libraryMessage().contains("block "));  // the reason names the block
+    CHECK(rig.se->libraryMessage().contains(juce::String(expect)));
+    for (int s = 0; s < SasProcessor::kUserSlots; ++s) CHECK_FALSE(rig.p.userRecipe(s).has_value());
+    CHECK(finiteAndAudible(run(rig.p, 20)));
+    // Once the file is gone the note goes too.
+    REQUIRE(lib.dir.getChildFile(file).deleteFile());
+    rig.se->reloadLibrary();
+    CHECK(rig.se->libraryMessage().isEmpty());
+}
+
+TEST_CASE("reading an unchanged My amps again does not move the amp list", "[ui]") {
+    JuceInit init;
+    TempLibrary lib;
+    REQUIRE(lib.lib().save(twoStageUserRecipe("Still Here"), false) == sas::AmpLibrary::SaveResult::Saved);
+    BuilderRig rig;
+    auto* list = findAmpList(*rig.se);
+    REQUIRE(list != nullptr);
+    rig.se->reloadLibrary();
+    // The list scrolled away from the amp in use, as a player does to look for another one.
+    auto* view = list->getViewport();
+    REQUIRE(view != nullptr);
+    REQUIRE(view->getViewedComponent() != nullptr);
+    REQUIRE(view->getViewedComponent()->getHeight() > view->getViewHeight() + 200);  // the list scrolls
+    view->setViewPosition(0, view->getViewedComponent()->getHeight() - view->getViewHeight());
+    const int y = view->getViewPositionY();
+    REQUIRE(y > 0);
+    rig.se->reloadLibrary();
+    CHECK(view->getViewPositionY() == y);
+    rig.se->checkLibrary();  // the editor's periodic look at the folder: nothing changed, nothing read
+    CHECK(view->getViewPositionY() == y);
+    REQUIRE(rig.se->libraryEntries().size() == 1);
+    // A file added by hand is picked up by that look, and the list still stays where it is.
+    REQUIRE(lib.lib().save(twoStageUserRecipe("Copied In"), false) == sas::AmpLibrary::SaveResult::Saved);
+    rig.se->checkLibrary();
+    CHECK(rig.se->libraryEntries().size() == 2);
+    CHECK(view->getViewPositionY() == y);
 }
 
 TEST_CASE("a user amp that fails the full check is not saved to My amps", "[ui]") {

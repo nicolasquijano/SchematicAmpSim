@@ -221,7 +221,8 @@ AmpLibrary::AmpLibrary(fs::path folder) : folder_(std::move(folder)) {}
 
 namespace {
 
-std::vector<Found> scan(const fs::path& folder) {
+// The files that read as recipes; the others go to *problems (when given) with the reason.
+std::vector<Found> scan(const fs::path& folder, std::vector<LibraryProblem>* problems = nullptr) {
     std::vector<Found> out;
     std::error_code ec;
     if (!fs::is_directory(folder, ec)) return out;
@@ -229,12 +230,23 @@ std::vector<Found> scan(const fs::path& folder) {
         std::error_code e2;
         if (!it->is_regular_file(e2) || it->path().extension() != ".sasamp") continue;
         const auto text = readText(it->path());
-        if (!text) continue;
-        auto recipe = recipeFromJson(*text, nullptr);
-        if (!recipe) continue;
+        if (!text) {
+            if (problems) problems->push_back({it->path(), "The file could not be opened."});
+            continue;
+        }
+        std::string why;
+        auto recipe = recipeFromJson(*text, &why);
+        if (!recipe) {
+            if (problems) problems->push_back({it->path(), why});
+            continue;
+        }
         out.push_back({{recipe->id, recipe->name, it->path()}, std::move(*recipe)});
     }
     return out;
+}
+
+void sortEntries(std::vector<LibraryEntry>& v) {
+    std::sort(v.begin(), v.end(), [](const LibraryEntry& a, const LibraryEntry& b) { return a.name != b.name ? a.name < b.name : a.id < b.id; });
 }
 
 }  // namespace
@@ -242,9 +254,32 @@ std::vector<Found> scan(const fs::path& folder) {
 std::vector<LibraryEntry> AmpLibrary::list() const {
     std::vector<LibraryEntry> out;
     for (auto& f : scan(folder_)) out.push_back(std::move(f.entry));
-    std::sort(out.begin(), out.end(), [](const LibraryEntry& a, const LibraryEntry& b) {
-        return a.name != b.name ? a.name < b.name : a.id < b.id;
-    });
+    sortEntries(out);
+    return out;
+}
+
+LibraryScan AmpLibrary::listWithProblems() const {
+    LibraryScan s;
+    for (auto& f : scan(folder_, &s.problems)) s.entries.push_back(std::move(f.entry));
+    sortEntries(s.entries);
+    std::sort(s.problems.begin(), s.problems.end(), [](const LibraryProblem& a, const LibraryProblem& b) { return a.path < b.path; });
+    return s;
+}
+
+std::string AmpLibrary::fingerprint() const {
+    std::vector<std::string> files;
+    std::error_code ec;
+    if (!fs::is_directory(folder_, ec)) return {};
+    for (fs::directory_iterator it(folder_, ec), end; !ec && it != end; it.increment(ec)) {
+        std::error_code e2;
+        if (!it->is_regular_file(e2) || it->path().extension() != ".sasamp") continue;
+        const auto size = it->file_size(e2);
+        const auto time = it->last_write_time(e2).time_since_epoch().count();
+        files.push_back(utf8Of(it->path().filename()) + "|" + std::to_string(size) + "|" + std::to_string(time));
+    }
+    std::sort(files.begin(), files.end());  // the directory's order is not guaranteed
+    std::string out = "dir";
+    for (const auto& f : files) out += "\n" + f;
     return out;
 }
 

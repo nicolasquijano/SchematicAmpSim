@@ -7,7 +7,46 @@
 
 namespace UserAmpLibraryUi {
 
+namespace {
+juce::String pathText(const std::filesystem::path& p) {
+    const auto u = p.u8string();
+    return juce::String::fromUTF8(reinterpret_cast<const char*>(u.data()), int(u.size()));
+}
+}  // namespace
+
 sas::AmpLibrary library() { return sas::AmpLibrary(sas::AmpLibrary::defaultFolder()); }
+
+bool LibraryView::update(bool force) {
+    const auto folder = sas::AmpLibrary::defaultFolder();
+    const sas::AmpLibrary lib(folder);
+    const std::string where = pathText(folder).toStdString();
+    std::string print = lib.fingerprint();
+    if (read_ && !force && where == folder_ && print == fingerprint_) return false;  // nothing on disk changed: no file is read
+    auto next = lib.listWithProblems();
+    // A file written between the fingerprint and the read shows at the next look (its time moved on, so the fingerprint differs).
+    const auto sameEntry = [](const sas::LibraryEntry& a, const sas::LibraryEntry& b) { return a.id == b.id && a.name == b.name && a.path == b.path; };
+    const auto sameProblem = [](const sas::LibraryProblem& a, const sas::LibraryProblem& b) { return a.path == b.path && a.reason == b.reason; };
+    const bool changed = !read_ ||
+                         !std::equal(next.entries.begin(), next.entries.end(), scan_.entries.begin(), scan_.entries.end(), sameEntry) ||
+                         !std::equal(next.problems.begin(), next.problems.end(), scan_.problems.begin(), scan_.problems.end(), sameProblem);
+    scan_ = std::move(next);
+    folder_ = where;
+    fingerprint_ = std::move(print);
+    read_ = true;
+    return changed;
+}
+
+bool LibraryView::has(const std::string& id) const {
+    return std::any_of(scan_.entries.begin(), scan_.entries.end(), [&](const sas::LibraryEntry& e) { return e.id == id; });
+}
+
+juce::String LibraryView::problemsText() const {
+    juce::StringArray lines;
+    for (const auto& p : scan_.problems)
+        lines.add(pathText(p.path.filename()) + ": " + juce::String::fromUTF8(p.reason.c_str()));
+    if (lines.isEmpty()) return {};
+    return tr("Could not read from My amps:") + " " + lines.joinIntoString("\n");
+}
 
 int slotHolding(const SasProcessor& p, const std::string& id) {
     for (int s = 0; s < SasProcessor::kUserSlots; ++s)
@@ -65,6 +104,6 @@ std::string nameForCopy(const std::vector<sas::LibraryEntry>& entries, const std
     }
 }
 
-juce::StringArray strings() { return {"My amps", "Could not load from My amps:"}; }
+juce::StringArray strings() { return {"My amps", "Could not load from My amps:", "Could not read from My amps:"}; }
 
 }  // namespace UserAmpLibraryUi

@@ -1,5 +1,6 @@
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <cstdlib>
 #include <limits>
 #include <filesystem>
@@ -150,6 +151,42 @@ TEST_CASE("a corrupt library file is skipped and reported") {
     CHECK_FALSE(recipeFromJson(mutated(good, "\"format\": 1", "\"format\": 2"), &error).has_value());
     CHECK(error.find("format") != std::string::npos);
     CHECK(recipeFromJson(mutated(good, "\"format\": 1,", "\"format\": 1, \"future\": [1, 2],"), &error).has_value());
+
+    // listWithProblems: the same entries, and every file left out with its reason, by path.
+    const auto scanned = lib.listWithProblems();
+    REQUIRE(scanned.entries.size() == 1);
+    CHECK(scanned.entries[0].id == good.id);
+    REQUIRE(scanned.problems.size() == bad.size());
+    for (std::size_t i = 1; i < scanned.problems.size(); ++i) CHECK(scanned.problems[i - 1].path < scanned.problems[i].path);
+    for (const auto& b : bad) {
+        INFO(b.file);
+        const auto it = std::find_if(scanned.problems.begin(), scanned.problems.end(),
+                                     [&](const LibraryProblem& p) { return p.path.filename() == fs::path(b.file); });
+        REQUIRE(it != scanned.problems.end());
+        CHECK(it->reason.find(b.expect) != std::string::npos);
+    }
+}
+
+TEST_CASE("the library's fingerprint changes when a file is added, written or removed, and only then") {
+    TempDir dir;
+    AmpLibrary lib(dir.path / "Amps");
+    CHECK(lib.fingerprint().empty());  // no folder yet
+    AmpRecipe a = simple("11111111-1111-4111-8111-111111111111", "Alpha");
+    REQUIRE(lib.save(a, false) == AmpLibrary::SaveResult::Saved);
+    const std::string one = lib.fingerprint();
+    CHECK_FALSE(one.empty());
+    CHECK(lib.fingerprint() == one);  // reading does not change it
+    (void)lib.list();
+    CHECK(lib.fingerprint() == one);
+    REQUIRE(lib.save(simple("22222222-2222-4222-8222-222222222222", "Beta"), false) == AmpLibrary::SaveResult::Saved);
+    const std::string two = lib.fingerprint();
+    CHECK(two != one);
+    a.colour = "#123456789";  // a longer file
+    REQUIRE(lib.save(a, false) == AmpLibrary::SaveResult::Saved);
+    CHECK(lib.fingerprint() != two);
+    const std::string three = lib.fingerprint();
+    fs::remove(dir.path / "Amps" / "Beta.sasamp");
+    CHECK(lib.fingerprint() != three);
 }
 
 TEST_CASE("saving a name that exists asks, an id that exists overwrites") {

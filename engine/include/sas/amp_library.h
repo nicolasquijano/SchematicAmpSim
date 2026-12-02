@@ -30,12 +30,28 @@ struct LibraryEntry {
     std::filesystem::path path;
 };
 
+// A .sasamp file of the folder that cannot be used, with the reason (recipeFromJson's message, which names an unavailable block).
+struct LibraryProblem {
+    std::filesystem::path path;
+    std::string reason;
+};
+
+struct LibraryScan {
+    std::vector<LibraryEntry> entries;     // as list() gives them
+    std::vector<LibraryProblem> problems;  // the files list() leaves out, by path
+};
+
 class AmpLibrary {
 public:
     explicit AmpLibrary(std::filesystem::path folder);  // the folder is created on the first save
 
     // Sorted by name then id; files that fail to parse (or name an unavailable block) are left out.
     std::vector<LibraryEntry> list() const;
+    // The same, with the files left out and why.
+    LibraryScan listWithProblems() const;
+    // What the folder holds, without reading any file: the .sasamp files' names, sizes and write times. It changes when a file is added,
+    // removed or written; empty when the folder does not exist.
+    std::string fingerprint() const;
 
     enum class SaveResult { Saved, NameTaken, WriteFailed };
     // Same id: overwrites that id's file (keeping its file name). Same name, other id: NameTaken, unless replaceSameName (then that file's

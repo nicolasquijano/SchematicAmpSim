@@ -17,6 +17,24 @@ namespace UserAmpLibraryUi {
 
 sas::AmpLibrary library();  // on AmpLibrary::defaultFolder()
 
+// The library as the editor and the Builder page show it (one read, shared): its amps and the files it cannot use, with why. It is read
+// again only when the folder changed (AmpLibrary::fingerprint: names, sizes and times, no file opened), or when asked to.
+class LibraryView {
+public:
+    // Reads the library if the folder changed since the last read (always when `force`). True when what it shows changed.
+    bool update(bool force = false);
+    const std::vector<sas::LibraryEntry>& entries() const { return scan_.entries; }
+    const std::vector<sas::LibraryProblem>& problems() const { return scan_.problems; }
+    bool has(const std::string& id) const;
+    // "Could not read from My amps: <file>: <reason>", one line per file (translated prefix); empty when every file reads.
+    juce::String problemsText() const;
+
+private:
+    sas::LibraryScan scan_;
+    std::string folder_, fingerprint_;
+    bool read_ = false;
+};
+
 int slotHolding(const SasProcessor& p, const std::string& id);  // the user slot whose recipe has that id, -1 for none
 // Where a library amp goes: the user slot selected in lane A if it is empty, else the first empty slot, -1 when every slot holds an amp.
 int freeSlot(const SasProcessor& p);

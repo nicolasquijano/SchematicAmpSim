@@ -885,6 +885,7 @@ const std::unordered_map<std::string, std::string>& koreanTable() {
     {"The version in My amps replaces this amp in the project: the changes made here are lost.", "내 앰프의 버전이 프로젝트의 이 앰프를 대신합니다. 여기서 한 변경은 사라집니다."},
     {"My amps", "내 앰프"},
     {"Could not load from My amps:", "내 앰프에서 불러오지 못했습니다:"},
+    {"Could not read from My amps:", "내 앰프에서 읽지 못한 파일:"},
     };
     return table;
 }

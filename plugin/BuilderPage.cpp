@@ -223,7 +223,6 @@ BuilderPage::BuilderPage(SasProcessor& processor, const AmpLookAndFeel& look) : 
     newAmp_.setButtonText(tr("New amp"));
     newAmp_.onClick = later([](BuilderPage& p) { p.clickNewAmp(); });
     for (auto* b : {&follower_, &remove_, &save_, &update_, &newAmp_}) addChildComponent(*b);
-    refreshLibrary();
     restyle();
     rebuild();
 }
@@ -271,16 +270,12 @@ void BuilderPage::refresh() {
         rebuild();
     }
     pollSave();
-    if (juce::Time::getMillisecondCounter() - libraryReadMs_ > 3000) refreshLibrary();  // a file copied in or deleted by hand
     updateLibraryButtons();
     updateStatus();
     if (!recipe_) updateNewAmp();
 }
 
 void BuilderPage::refreshLibrary() {
-    libraryIds_.clear();
-    for (const auto& e : UserAmpLibraryUi::library().list()) libraryIds_.insert(e.id);
-    libraryReadMs_ = juce::Time::getMillisecondCounter();
     updateLibraryButtons();
 }
 
@@ -288,7 +283,7 @@ void BuilderPage::updateLibraryButtons() {
     const bool has = recipe_.has_value() && slot_ >= 0;
     save_.setEnabled(has && check_ == nullptr);
     save_.setTooltip(check_ != nullptr ? tr(juce::String::fromUTF8(kChecking)) : tr("Checks the amp on the full grid of knob settings, then saves it to My amps."));
-    const bool inLibrary = has && libraryIds_.count(recipe_->id) != 0;
+    const bool inLibrary = has && library_ != nullptr && library_->has(recipe_->id);
     update_.setEnabled(inLibrary && check_ == nullptr);
     update_.setTooltip(!has ? juce::String()
                             : inLibrary ? tr("Replace this amp with its version in My amps (the changes made here are lost).") : tr("This amp is not in My amps."));
@@ -384,7 +379,6 @@ void BuilderPage::saveToLibrary(sas::AmpRecipe recipe, int slot, std::optional<N
     switch (result) {
         case sas::AmpLibrary::SaveResult::Saved:
             setMessage(slot, tr("Saved to My amps"), kReady);
-            refreshLibrary();
             if (onLibraryChanged) onLibraryChanged();
             break;
         case sas::AmpLibrary::SaveResult::NameTaken:
@@ -422,7 +416,7 @@ void BuilderPage::askNameClash(const std::string& ampName, std::function<void(Na
 }
 
 void BuilderPage::clickUpdate() {
-    if (!recipe_ || slot_ < 0 || check_ != nullptr || libraryIds_.count(recipe_->id) == 0) return;
+    if (!recipe_ || slot_ < 0 || check_ != nullptr || library_ == nullptr || !library_->has(recipe_->id)) return;
     const int slot = slot_;
     const std::string id = recipe_->id;
     auto go = [safe = juce::Component::SafePointer<BuilderPage>(this), slot, id](bool yes) {
@@ -446,7 +440,7 @@ void BuilderPage::doUpdate() {
     const auto stored = UserAmpLibraryUi::library().load(recipe_->id, &error);
     if (!stored) {
         setMessage(slot_, tr("Could not load from My amps:") + " " + juce::String::fromUTF8(error.c_str()), kRefused);
-        refreshLibrary();
+        if (onLibraryChanged) onLibraryChanged();  // the file went bad: the list says why
         return;
     }
     // The project's copy is replaced entirely: blocks, name, colour and edits are the library's (a library amp saved without edits has none).
