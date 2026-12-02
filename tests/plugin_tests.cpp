@@ -5710,3 +5710,337 @@ TEST_CASE("New amp on an empty user slot selected in lane A makes the amp there"
     CHECK_FALSE(rig.p.userRecipe(5).has_value());
     CHECK(rig.p.userRecipe(0)->name == "Mine 1");
 }
+
+// ------------------------------------------------------------------ the library in the plugin (My amps)
+
+namespace {
+
+// SAS_LIBRARY_DIR on a new temp folder for one test; the old value comes back (and the folder goes) when it ends.
+struct TempLibrary {
+    juce::File dir;
+    std::string saved;
+    TempLibrary() {
+        const char* old = std::getenv("SAS_LIBRARY_DIR");
+        saved = old ? old : "";
+        dir = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("sas_library_" + juce::String(juce::Random::getSystemRandom().nextInt64()));
+        setLibraryDir(dir.getFullPathName().toStdString());
+    }
+    ~TempLibrary() {
+        setLibraryDir(saved);
+        dir.deleteRecursively();
+    }
+    sas::AmpLibrary lib() const { return sas::AmpLibrary(std::filesystem::path(dir.getFullPathName().toWideCharPointer())); }
+};
+
+// Takes in the result of the "Save to My amps" check (the editor's timer does it) until the page is no longer checking.
+bool waitForSave(BuilderPage& page, int seconds = 120) {
+    for (int i = 0; i < seconds * 100 && page.saving(); ++i) {
+        juce::Thread::sleep(10);
+        page.pollSave();
+    }
+    return !page.saving();
+}
+
+UserAmpStatus passes(const sas::AmpRecipe&) { return {UserAmpStatus::State::Ready, {}}; }
+
+}  // namespace
+
+TEST_CASE("saving a user amp puts it in My amps and loads it into another project", "[ui]") {
+    JuceInit init;
+    TempLibrary lib;
+    const sas::AmpRecipe r = twoStageUserRecipe("Library Lead");
+    double soundA = 0.0;
+    {
+        BuilderRig rig;
+        rig.show(2, r);
+        REQUIRE(waitForUserAmp(rig.p, 2) == UserAmpStatus::State::Ready);
+        auto& page = rig.se->builderPage();
+        page.refresh();
+        CHECK(page.saveEnabled());
+        page.clickSave();  // the real Full check, on the processor's checking thread
+        CHECK(page.saving());
+        CHECK_FALSE(page.saveEnabled());
+        CHECK(page.statusText() == tr(juce::String::fromUTF8("Checking for the library\xe2\x80\xa6")));
+        REQUIRE(waitForSave(page));
+        INFO(page.statusText());
+        CHECK(page.statusText() == tr("Saved to My amps"));
+        CHECK(page.saveEnabled());
+        const auto entries = lib.lib().list();
+        REQUIRE(entries.size() == 1);
+        CHECK(entries[0].id == r.id);
+        CHECK(entries[0].name == "Library Lead");
+        CHECK(entries[0].path.filename().string() == "Library Lead.sasamp");
+        REQUIRE(rig.se->libraryEntries().size() == 1);  // the editor's list was told
+        CHECK(rig.se->libraryEntries()[0].id == r.id);
+        CHECK(page.updateEnabled());
+        REQUIRE(playUntilRunning(rig.p, rig.p.userSlotFirst() + 2));
+        const auto out = run(rig.p, 40);
+        REQUIRE(finiteAndAudible(out));
+        soundA = rms(out);
+    }
+    {
+        BuilderRig rig;  // project B: every slot empty; lane A on slot 6, empty
+        setParam(rig.p, ids::amp, float(rig.p.userSlotFirst() + 5));
+        rig.se->reloadLibrary();
+        REQUIRE(rig.se->libraryEntries().size() == 1);
+        CHECK(rig.se->libraryEntries()[0].name == "Library Lead");
+        CHECK(rig.se->libraryEntryEnabled(0));
+        rig.se->chooseLibraryAmp(0);
+        REQUIRE(rig.p.userRecipe(5).has_value());  // the selected empty slot
+        CHECK(sas::recipeToJson(*rig.p.userRecipe(5)) == sas::recipeToJson(r));
+        CHECK(rig.p.userRecipe(5)->id == r.id);
+        for (int s = 0; s < SasProcessor::kUserSlots; ++s)
+            if (s != 5) CHECK_FALSE(rig.p.userRecipe(s).has_value());
+        CHECK(rig.p.selectedAmpIndex() == rig.p.userSlotFirst() + 5);
+        REQUIRE(waitForUserAmp(rig.p, 5) == UserAmpStatus::State::Ready);
+        REQUIRE(playUntilRunning(rig.p, rig.p.userSlotFirst() + 5));
+        const auto out = run(rig.p, 40);
+        REQUIRE(finiteAndAudible(out));
+        CHECK(rms(out) == Catch::Approx(soundA).epsilon(0.02));
+    }
+}
+
+TEST_CASE("a library file edited on disk does not change a project until Update from library", "[ui]") {
+    JuceInit init;
+    TempLibrary lib;
+    const sas::AmpRecipe r = twoStageUserRecipe("Disk Amp");
+    REQUIRE(lib.lib().save(r, false) == sas::AmpLibrary::SaveResult::Saved);
+    BuilderRig rig;
+    rig.show(1, r);
+    auto& page = rig.se->builderPage();
+    rig.se->reloadLibrary();
+    CHECK(page.updateEnabled());
+
+    // Someone edits the file: a third stage, same id.
+    sas::AmpRecipe edited = r;
+    edited.blocks.insert(edited.blocks.begin() + 3, {"G3", "gain", "normal", sas::embeddedBlocks().find("gain", "normal", 0)->version});
+    edited.nextInstance = 4;
+    REQUIRE(lib.lib().save(edited, false) == sas::AmpLibrary::SaveResult::Saved);
+    REQUIRE(lib.lib().list().size() == 1);
+    rig.se->reloadLibrary();
+    page.refresh();
+    rig.se->refreshUserAmp();
+    CHECK(sas::recipeToJson(*rig.p.userRecipe(1)) == sas::recipeToJson(r));
+    // Reopening the project does not read the library either.
+    juce::MemoryBlock state;
+    rig.p.getStateInformation(state);
+    {
+        SasProcessor q;
+        q.setStateInformation(state.getData(), int(state.getSize()));
+        REQUIRE(q.userRecipe(1).has_value());
+        CHECK(sas::recipeToJson(*q.userRecipe(1)) == sas::recipeToJson(r));
+    }
+    // Saying no to the confirmation changes nothing.
+    page.setUpdateConfirmAnswer(false);
+    page.clickUpdate();
+    CHECK(sas::recipeToJson(*rig.p.userRecipe(1)) == sas::recipeToJson(r));
+    page.setUpdateConfirmAnswer(true);
+    page.clickUpdate();
+    CHECK(sas::recipeToJson(*rig.p.userRecipe(1)) == sas::recipeToJson(edited));
+    CHECK(page.cardCount() == 8);
+    CHECK(page.statusText() == tr("Updated from My amps"));
+    REQUIRE(waitForUserAmp(rig.p, 1) == UserAmpStatus::State::Ready);
+}
+
+TEST_CASE("Update from library discards the project's edits", "[ui]") {
+    JuceInit init;
+    TempLibrary lib;
+    const sas::AmpRecipe r = twoStageUserRecipe("Clean Copy");
+    REQUIRE(lib.lib().save(r, false) == sas::AmpLibrary::SaveResult::Saved);
+    sas::AmpRecipe mine = r;  // the project's copy, edited
+    mine.partFactors["G1_RK"] = 1.5;
+    mine.partFactors["T:G2_V"] = 0.9;
+    mine.colour = "#305080";
+    mine.blocks[1].variant = "hot";
+    BuilderRig rig;
+    rig.show(0, mine);
+    auto& page = rig.se->builderPage();
+    rig.se->reloadLibrary();
+    REQUIRE(page.updateEnabled());
+    page.setUpdateConfirmAnswer(true);
+    page.clickUpdate();
+    REQUIRE(rig.p.userRecipe(0).has_value());
+    CHECK(rig.p.userRecipe(0)->partFactors.empty());
+    CHECK(sas::recipeToJson(*rig.p.userRecipe(0)) == sas::recipeToJson(r));
+    CHECK(page.cardVariant(1) == tr(juce::String(sas::embeddedBlocks().find("gain", "normal", 0)->label)));
+}
+
+TEST_CASE("a corrupt library file shows a message and the plugin keeps running", "[ui]") {
+    JuceInit init;
+    TempLibrary lib;
+    REQUIRE(lib.dir.createDirectory());
+    REQUIRE(lib.dir.getChildFile("Broken.sasamp").replaceWithText("{ \"format\": 1, \"id\": "));
+    const sas::AmpRecipe r = twoStageUserRecipe("Soon Broken");
+    REQUIRE(lib.lib().save(r, false) == sas::AmpLibrary::SaveResult::Saved);
+    BuilderRig rig;
+    rig.se->reloadLibrary();
+    REQUIRE(rig.se->libraryEntries().size() == 1);  // the corrupt file is left out of My amps
+    CHECK(rig.se->libraryEntries()[0].name == "Soon Broken");
+    // The listed file goes bad before it is chosen.
+    REQUIRE(lib.dir.getChildFile("Soon Broken.sasamp").replaceWithText("not json at all"));
+    rig.se->chooseLibraryAmp(0);
+    for (int s = 0; s < SasProcessor::kUserSlots; ++s) CHECK_FALSE(rig.p.userRecipe(s).has_value());
+    INFO(rig.se->libraryMessage());
+    CHECK(rig.se->libraryMessage().startsWith(tr("Could not load from My amps:")));
+    CHECK(rig.se->libraryMessage().length() > tr("Could not load from My amps:").length() + 3);  // with the reason
+    rig.se->reloadLibrary();
+    CHECK(rig.se->libraryEntries().empty());
+    CHECK(finiteAndAudible(run(rig.p, 20)));
+}
+
+TEST_CASE("a user amp that fails the full check is not saved to My amps", "[ui]") {
+    JuceInit init;
+    TempLibrary lib;
+    BuilderRig rig;
+    rig.show(3, twoStageUserRecipe("Squealer"));
+    auto& page = rig.se->builderPage();
+    // The Full grid's verdict is forced (a recipe that passes Reduced but fails Full takes minutes to find and depends on the engine).
+    page.setFullCheck([](const sas::AmpRecipe&) { return UserAmpStatus{UserAmpStatus::State::Failed, {"stage 2 squeals at full gain", "too loud"}}; });
+    page.clickSave();
+    REQUIRE(waitForSave(page, 30));
+    CHECK(page.statusText().startsWith(tr("Not saved:")));
+    CHECK(page.statusText().contains("stage 2 squeals at full gain"));
+    CHECK(page.statusTooltip().contains("too loud"));
+    CHECK(lib.lib().list().empty());
+    CHECK_FALSE(lib.dir.exists());
+    CHECK(page.saveEnabled());
+}
+
+TEST_CASE("saving to My amps does not block the editor", "[ui]") {
+    JuceInit init;
+    TempLibrary lib;
+    BuilderRig rig;
+    rig.show(0, twoStageUserRecipe("Slow Check"));
+    auto& page = rig.se->builderPage();
+    page.setFullCheck([](const sas::AmpRecipe& r) {
+        juce::Thread::sleep(1500);
+        return passes(r);
+    });
+    const auto t0 = juce::Time::getMillisecondCounterHiRes();
+    page.clickSave();
+    const double ms = juce::Time::getMillisecondCounterHiRes() - t0;
+    CHECK(ms < 300.0);
+    CHECK(page.saving());
+    CHECK_FALSE(page.saveEnabled());
+    CHECK(page.statusText() == tr(juce::String::fromUTF8("Checking for the library\xe2\x80\xa6")));
+    page.pollSave();  // still running: nothing yet
+    CHECK(page.saving());
+    CHECK(lib.lib().list().empty());
+    page.clickSave();  // a second press while checking does nothing
+    REQUIRE(waitForSave(page, 30));
+    CHECK(page.statusText() == tr("Saved to My amps"));
+    CHECK(lib.lib().list().size() == 1);
+}
+
+TEST_CASE("a name already in My amps asks whether to replace it or save as new or cancel", "[ui]") {
+    JuceInit init;
+    TempLibrary lib;
+    const sas::AmpRecipe theirs = twoStageUserRecipe("Twin Name");
+    REQUIRE(lib.lib().save(theirs, false) == sas::AmpLibrary::SaveResult::Saved);
+    BuilderRig rig;
+    const sas::AmpRecipe mine = twoStageUserRecipe("Twin Name");  // another id
+    REQUIRE(mine.id != theirs.id);
+    rig.show(1, mine);
+    auto& page = rig.se->builderPage();
+    page.setFullCheck(passes);
+
+    SECTION("Cancel") {
+        page.setNameClashAnswer(BuilderPage::NameClash::Cancel);
+        page.clickSave();
+        REQUIRE(waitForSave(page, 30));
+        CHECK(page.statusText() == tr("Not saved."));
+        const auto entries = lib.lib().list();
+        REQUIRE(entries.size() == 1);
+        CHECK(entries[0].id == theirs.id);
+        CHECK(rig.p.userRecipe(1)->id == mine.id);
+    }
+    SECTION("Save as new") {
+        page.setNameClashAnswer(BuilderPage::NameClash::SaveAsNew);
+        page.clickSave();
+        REQUIRE(waitForSave(page, 30));
+        CHECK(page.statusText() == tr("Saved to My amps"));
+        const auto entries = lib.lib().list();
+        REQUIRE(entries.size() == 2);
+        CHECK(entries[0].id == theirs.id);
+        CHECK(entries[0].name == "Twin Name");
+        CHECK(entries[1].name == "Twin Name (2)");
+        CHECK(entries[1].id != theirs.id);
+        CHECK(entries[1].id != mine.id);
+        // The project's copy is linked to the new amp: its id and name.
+        REQUIRE(rig.p.userRecipe(1).has_value());
+        CHECK(rig.p.userRecipe(1)->id == entries[1].id);
+        CHECK(rig.p.userRecipe(1)->name == "Twin Name (2)");
+        CHECK(page.updateEnabled());
+    }
+    SECTION("Replace") {
+        page.setNameClashAnswer(BuilderPage::NameClash::Replace);
+        page.clickSave();
+        REQUIRE(waitForSave(page, 30));
+        CHECK(page.statusText() == tr("Saved to My amps"));
+        const auto entries = lib.lib().list();
+        REQUIRE(entries.size() == 1);
+        CHECK(entries[0].id == mine.id);
+        CHECK(entries[0].name == "Twin Name");
+        CHECK(rig.p.userRecipe(1)->id == mine.id);
+    }
+}
+
+TEST_CASE("choosing a My amps entry that a slot already holds selects that slot", "[ui]") {
+    JuceInit init;
+    TempLibrary lib;
+    const sas::AmpRecipe r = twoStageUserRecipe("Held Amp");
+    REQUIRE(lib.lib().save(r, false) == sas::AmpLibrary::SaveResult::Saved);
+    BuilderRig rig;
+    sas::AmpRecipe mine = r;
+    mine.partFactors["G1_RK"] = 1.3;  // the project's copy, with an edit
+    rig.p.setUserRecipe(4, mine);
+    setParam(rig.p, ids::amp, 0.0f);  // a factory amp in lane A
+    rig.se->reloadLibrary();
+    REQUIRE(rig.se->libraryEntries().size() == 1);
+    CHECK(rig.se->libraryEntryEnabled(0));
+    rig.se->chooseLibraryAmp(0);
+    CHECK(rig.p.selectedAmpIndex() == rig.p.userSlotFirst() + 4);
+    CHECK(rig.p.userRecipe(4)->partFactors.count("G1_RK") == 1);  // the copy is kept, edits and all
+    for (int s = 0; s < SasProcessor::kUserSlots; ++s)
+        if (s != 4) CHECK_FALSE(rig.p.userRecipe(s).has_value());
+}
+
+TEST_CASE("My amps never overwrites a user amp: with every slot in use a library amp is refused", "[ui]") {
+    JuceInit init;
+    TempLibrary lib;
+    REQUIRE(lib.lib().save(twoStageUserRecipe("No Room"), false) == sas::AmpLibrary::SaveResult::Saved);
+    BuilderRig rig;
+    for (int s = 0; s < SasProcessor::kUserSlots; ++s) rig.p.setUserRecipe(s, twoStageUserRecipe("Mine " + std::to_string(s + 1)));
+    setParam(rig.p, ids::amp, float(rig.p.userSlotFirst() + 2));
+    rig.se->reloadLibrary();
+    REQUIRE(rig.se->libraryEntries().size() == 1);
+    CHECK_FALSE(rig.se->libraryEntryEnabled(0));
+    rig.se->chooseLibraryAmp(0);
+    for (int s = 0; s < SasProcessor::kUserSlots; ++s) CHECK(rig.p.userRecipe(s)->name == "Mine " + std::to_string(s + 1));
+    CHECK(rig.p.selectedAmpIndex() == rig.p.userSlotFirst() + 2);
+    CHECK(rig.se->libraryMessage() == tr("All user amp slots are in use."));
+}
+
+TEST_CASE("Update from library is disabled while My amps does not have the amp", "[ui]") {
+    JuceInit init;
+    TempLibrary lib;
+    const sas::AmpRecipe r = twoStageUserRecipe("Not Saved Yet");
+    BuilderRig rig;
+    rig.show(0, r);
+    auto& page = rig.se->builderPage();
+    rig.se->reloadLibrary();
+    CHECK_FALSE(page.updateEnabled());
+    CHECK(page.updateTooltip() == tr("This amp is not in My amps."));
+    page.setUpdateConfirmAnswer(true);
+    page.clickUpdate();
+    CHECK(sas::recipeToJson(*rig.p.userRecipe(0)) == sas::recipeToJson(r));
+    REQUIRE(lib.lib().save(r, false) == sas::AmpLibrary::SaveResult::Saved);
+    rig.se->reloadLibrary();
+    CHECK(page.updateEnabled());
+    // The file is deleted: the button goes off again and the project keeps its copy.
+    REQUIRE(lib.lib().list().size() == 1);
+    REQUIRE(juce::File(juce::String(lib.lib().list()[0].path.wstring().c_str())).deleteFile());
+    rig.se->reloadLibrary();
+    CHECK_FALSE(page.updateEnabled());
+    CHECK(sas::recipeToJson(*rig.p.userRecipe(0)) == sas::recipeToJson(r));
+}

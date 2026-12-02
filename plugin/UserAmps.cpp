@@ -39,15 +39,54 @@ bool validSlot(int slot) { return slot >= 0 && slot < UserAmps::kSlots; }
 
 }  // namespace
 
-UserAmps::UserAmps(std::function<void()> onFinished) : onFinished_(std::move(onFinished)) { worker_ = std::thread([this] { run(); }); }
+UserAmps::UserAmps(std::function<void()> onFinished) : onFinished_(std::move(onFinished)) {
+    worker_ = std::thread([this] { run(); });
+    checker_ = std::thread([this] { runChecks(); });
+}
 
 UserAmps::~UserAmps() {
     {
         const std::lock_guard<std::mutex> lock(mutex_);
         quit_ = true;
     }
+    {
+        const std::lock_guard<std::mutex> lock(checkMutex_);
+        checkQuit_ = true;
+        checks_.clear();
+    }
     wake_.notify_all();
+    checkWake_.notify_all();
     worker_.join();
+    checker_.join();
+}
+
+void UserAmps::checkFullAsync(const sas::AmpRecipe& recipe, std::function<void(UserAmpStatus)> done, FullCheck check) {
+    {
+        const std::lock_guard<std::mutex> lock(checkMutex_);
+        if (checkQuit_) return;
+        checks_.push_back([recipe, done = std::move(done), check = std::move(check)] {
+            UserAmpStatus st = check ? check(recipe) : validateRecipeFull(recipe);
+            if (done) done(std::move(st));
+        });
+    }
+    checkWake_.notify_all();
+}
+
+void UserAmps::runChecks() {
+    for (;;) {
+        std::function<void()> job;
+        {
+            std::unique_lock<std::mutex> lock(checkMutex_);
+            checkWake_.wait(lock, [this] { return checkQuit_ || !checks_.empty(); });
+            if (checkQuit_) return;
+            job = std::move(checks_.front());
+            checks_.pop_front();
+        }
+        try {
+            job();
+        } catch (...) {
+        }
+    }
 }
 
 sas::AmpRecipe UserAmps::defaultRecipe() {
@@ -272,7 +311,11 @@ void UserAmps::run() {
 UserAmpStatus UserAmps::validateFull(int slot) const {
     const auto r = recipe(slot);
     if (!r) return {};
-    const auto result = buildAndValidate(*r, sas::ValidationMode::Full, [] { return false; });
+    return validateRecipeFull(*r);
+}
+
+UserAmpStatus UserAmps::validateRecipeFull(const sas::AmpRecipe& recipe) {
+    const auto result = buildAndValidate(recipe, sas::ValidationMode::Full, [] { return false; });
     if (!result || !result->ok) return {UserAmpStatus::State::Failed, result ? result->reasons : std::vector<std::string>{}};
     return {UserAmpStatus::State::Ready, {}};
 }

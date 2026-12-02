@@ -460,6 +460,10 @@ public:
     // message thread, or behind a progress note): Ready when it passes, Failed with the reasons when not, Empty when the slot holds no
     // recipe. It changes nothing: the slot keeps playing what it plays and keeps its status. Any thread.
     ::UserAmpStatus validateUserAmpFull(int slot) const { return userAmps_->validateFull(slot); }
+    // The same check for a given recipe on the user amps' checking thread; `done` is called there (see UserAmps::checkFullAsync).
+    void checkUserRecipeFull(const sas::AmpRecipe& r, std::function<void(::UserAmpStatus)> done, UserAmps::FullCheck check = {}) {
+        userAmps_->checkFullAsync(r, std::move(done), std::move(check));
+    }
     std::optional<sas::AmpRecipe> userRecipe(int slot) const { return userAmps_->recipe(slot); }
     using UserAmpStatus = ::UserAmpStatus;
     UserAmpStatus userAmpStatus(int slot) const { return userAmps_->status(slot); }

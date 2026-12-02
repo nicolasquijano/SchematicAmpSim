@@ -6,10 +6,16 @@
 
 #include "I18n.h"
 #include "PluginEditor.h"
+#include "UserAmpLibraryUi.h"
 #include "UserAmps.h"
 #include "sas/amp_blocks.h"
+#include "sas/amp_library.h"
+
+#include <mutex>
 
 namespace {
+
+const char* const kChecking = "Checking for the library\xe2\x80\xa6";
 
 constexpr int kMaxGainStages = 5;  // builtGainSlots(): the builder refuses a sixth gain pot
 const juce::Colour kReady{0xff7fc06a};
@@ -144,7 +150,16 @@ juce::StringArray BuilderPage::strings() {
                         juce::String::fromUTF8("Building\xe2\x80\xa6"), "Ready: stable, level matched", "Refused:", "Not built:",
                         "Every change is built and checked; the amp plays the last version that passed.", "Save to My amps", "Update from library",
                         "Click a block to choose its variant.",
-                        "Select a user amp in lane A to build it, or start a new one.", "All user amp slots are in use."};
+                        "Select a user amp in lane A to build it, or start a new one.", "All user amp slots are in use.",
+                        juce::String::fromUTF8(kChecking),
+                        "The amp is checked on the full grid of knob settings before it goes to My amps; it keeps playing meanwhile.",
+                        "Checks the amp on the full grid of knob settings, then saves it to My amps.", "Saved to My amps", "Not saved:", "Not saved.",
+                        "Updated from My amps", "This amp is not in My amps.",
+                        "Replace this amp with its version in My amps (the changes made here are lost).",
+                        "There is already an amp named {name} in My amps.", "Replace it with this one, or save this one as a new amp?", "Replace",
+                        "Save as new", "Cancel", "Update",
+                        "The version in My amps replaces this amp in the project: the changes made here are lost."};
+    s.addArray(UserAmpLibraryUi::strings());  // the editor's My amps rows
     for (const char* kind : {"input", "gain", "follower", "stack", "master", "pi"})  // the power sections' labels are tube counts and names
         for (const auto* v : sas::embeddedBlocks().variants(kind)) s.addIfNotAlreadyThere(juce::String(v->label));
     return s;
@@ -201,14 +216,25 @@ BuilderPage::BuilderPage(SasProcessor& processor, const AmpLookAndFeel& look) : 
     remove_.onClick = later([](BuilderPage& p) { p.clickRemove(p.selected_); });
     save_.setButtonText(tr("Save to My amps"));
     update_.setButtonText(tr("Update from library"));
-    save_.setEnabled(false);  // Task 12 wires them
+    save_.onClick = [this] { clickSave(); };      // neither rebuilds the page: the buttons stay
+    update_.onClick = [this] { clickUpdate(); };
+    save_.setEnabled(false);
     update_.setEnabled(false);
     newAmp_.setButtonText(tr("New amp"));
     newAmp_.onClick = later([](BuilderPage& p) { p.clickNewAmp(); });
     for (auto* b : {&follower_, &remove_, &save_, &update_, &newAmp_}) addChildComponent(*b);
+    refreshLibrary();
     restyle();
     rebuild();
 }
+
+// The Full check of "Save to My amps": the checking thread writes the verdict, the message thread takes it (pollSave).
+struct BuilderPage::SaveCheck {
+    sas::AmpRecipe recipe;
+    int slot = -1;
+    std::mutex mutex;
+    std::optional<UserAmpStatus> verdict;
+};
 
 BuilderPage::~BuilderPage() = default;
 
@@ -244,8 +270,191 @@ void BuilderPage::refresh() {
         if (selected_ >= cardCount()) selected_ = -1;
         rebuild();
     }
+    pollSave();
+    if (juce::Time::getMillisecondCounter() - libraryReadMs_ > 3000) refreshLibrary();  // a file copied in or deleted by hand
+    updateLibraryButtons();
     updateStatus();
     if (!recipe_) updateNewAmp();
+}
+
+void BuilderPage::refreshLibrary() {
+    libraryIds_.clear();
+    for (const auto& e : UserAmpLibraryUi::library().list()) libraryIds_.insert(e.id);
+    libraryReadMs_ = juce::Time::getMillisecondCounter();
+    updateLibraryButtons();
+}
+
+void BuilderPage::updateLibraryButtons() {
+    const bool has = recipe_.has_value() && slot_ >= 0;
+    save_.setEnabled(has && check_ == nullptr);
+    save_.setTooltip(check_ != nullptr ? tr(juce::String::fromUTF8(kChecking)) : tr("Checks the amp on the full grid of knob settings, then saves it to My amps."));
+    const bool inLibrary = has && libraryIds_.count(recipe_->id) != 0;
+    update_.setEnabled(inLibrary && check_ == nullptr);
+    update_.setTooltip(!has ? juce::String()
+                            : inLibrary ? tr("Replace this amp with its version in My amps (the changes made here are lost).") : tr("This amp is not in My amps."));
+}
+
+void BuilderPage::setMessage(int slot, const juce::String& text, juce::Colour colour, const juce::String& tip) {
+    messageSlot_ = slot;
+    message_ = text;
+    messageColour_ = colour;
+    messageTip_ = tip;
+    updateStatus();
+}
+
+void BuilderPage::clickSave() {
+    if (!recipe_ || slot_ < 0 || check_ != nullptr) return;
+    if (std::string why; !sas::recipeIsSavable(*recipe_, &why)) {  // it would not read back: it never reaches the library
+        setMessage(slot_, tr("Not saved:") + " " + juce::String::fromUTF8(why.c_str()), kRefused);
+        return;
+    }
+    auto c = std::make_shared<SaveCheck>();
+    c->recipe = *recipe_;
+    c->slot = slot_;
+    check_ = c;
+    message_.clear();
+    // The verdict is written on the checking thread; the message thread takes it at once (an async message) or at the editor's next tick.
+    std::function<void()> poke = [safe = juce::Component::SafePointer<BuilderPage>(this)] {
+        if (safe) safe->pollSave();
+    };
+    processor_.checkUserRecipeFull(
+        c->recipe,
+        [c, poke](UserAmpStatus verdict) {
+            {
+                const std::lock_guard<std::mutex> lock(c->mutex);
+                c->verdict = std::move(verdict);
+            }
+            juce::MessageManager::callAsync(poke);
+        },
+        fullCheck_);
+    updateLibraryButtons();
+    updateStatus();
+}
+
+void BuilderPage::pollSave() {
+    if (check_ == nullptr) return;
+    std::optional<UserAmpStatus> verdict;
+    {
+        const std::lock_guard<std::mutex> lock(check_->mutex);
+        verdict = check_->verdict;
+    }
+    if (!verdict) return;
+    const auto c = check_;
+    check_.reset();
+    finishSave(c->recipe, c->slot, *verdict);
+    updateLibraryButtons();
+    updateStatus();
+}
+
+void BuilderPage::finishSave(const sas::AmpRecipe& checked, int slot, const UserAmpStatus& verdict) {
+    if (verdict.state != UserAmpStatus::State::Ready) {  // an amp goes to the library only when it passes the Full grid
+        juce::StringArray all;
+        for (const auto& r : verdict.reasons) all.add(juce::String::fromUTF8(r.c_str()));
+        setMessage(slot, tr("Not saved:") + " " + all[0], kRefused, all.joinIntoString("\n"));
+        return;
+    }
+    saveToLibrary(checked, slot, std::nullopt);  // the version that was checked, whatever was edited meanwhile
+}
+
+void BuilderPage::saveToLibrary(sas::AmpRecipe recipe, int slot, std::optional<NameClash> clash) {
+    auto library = UserAmpLibraryUi::library();
+    std::string error;
+    sas::AmpLibrary::SaveResult result;
+    if (clash == NameClash::SaveAsNew) {
+        // A new amp: a new id, and a name no amp of the library has ("<name> (2)"), since the library names its files after the amps.
+        const std::string oldId = recipe.id;
+        recipe.id = sas::newAmpId();
+        recipe.name = UserAmpLibraryUi::nameForCopy(library.list(), recipe.name);
+        result = library.save(recipe, false, &error);
+        if (result == sas::AmpLibrary::SaveResult::Saved) {
+            // The project's copy is linked to the new amp from now on: it takes the new id and name (its blocks and edits stay as they are).
+            if (auto now = processor_.userRecipe(slot); now && now->id == oldId) {
+                now->id = recipe.id;
+                now->name = recipe.name;
+                processor_.setUserRecipe(slot, *now);
+                if (slot == slot_) {
+                    recipe_ = *now;
+                    rebuild();
+                }
+            }
+        }
+    } else {
+        result = library.save(recipe, clash == NameClash::Replace, &error);
+    }
+    switch (result) {
+        case sas::AmpLibrary::SaveResult::Saved:
+            setMessage(slot, tr("Saved to My amps"), kReady);
+            refreshLibrary();
+            if (onLibraryChanged) onLibraryChanged();
+            break;
+        case sas::AmpLibrary::SaveResult::NameTaken:
+            if (clash) {  // the answer was given already (a copy's name taken meanwhile): no second question
+                setMessage(slot, tr("Not saved."), kRefused);
+                break;
+            }
+            askNameClash(recipe.name, [safe = juce::Component::SafePointer<BuilderPage>(this), recipe, slot](NameClash answer) {
+                if (!safe) return;
+                if (answer == NameClash::Cancel) safe->setMessage(slot, tr("Not saved."), safe->look_.label());
+                else safe->saveToLibrary(recipe, slot, answer);
+            });
+            break;
+        case sas::AmpLibrary::SaveResult::WriteFailed:
+            setMessage(slot, tr("Not saved:") + " " + juce::String::fromUTF8(error.c_str()), kRefused);
+            break;
+    }
+}
+
+void BuilderPage::askNameClash(const std::string& ampName, std::function<void(NameClash)> answer) {
+    if (nameClashAnswer_) {
+        answer(*nameClashAnswer_);
+        return;
+    }
+    const juce::String name = juce::String::fromUTF8(ampName.c_str());
+    auto* w = new juce::AlertWindow(tr("There is already an amp named {name} in My amps.").replace("{name}", name),
+                                    tr("Replace it with this one, or save this one as a new amp?"), juce::MessageBoxIconType::QuestionIcon, this);
+    w->addButton(tr("Replace"), 1);
+    w->addButton(tr("Save as new"), 2, juce::KeyPress(juce::KeyPress::returnKey));
+    w->addButton(tr("Cancel"), 0, juce::KeyPress(juce::KeyPress::escapeKey));
+    w->enterModalState(true, juce::ModalCallbackFunction::create([answer](int r) {
+                           answer(r == 1 ? NameClash::Replace : r == 2 ? NameClash::SaveAsNew : NameClash::Cancel);
+                       }),
+                       true);
+}
+
+void BuilderPage::clickUpdate() {
+    if (!recipe_ || slot_ < 0 || check_ != nullptr || libraryIds_.count(recipe_->id) == 0) return;
+    const int slot = slot_;
+    const std::string id = recipe_->id;
+    auto go = [safe = juce::Component::SafePointer<BuilderPage>(this), slot, id](bool yes) {
+        if (!safe || !yes) return;
+        if (safe->slot_ != slot || !safe->recipe_ || safe->recipe_->id != id) return;  // the page moved on while the dialog was open
+        safe->doUpdate();
+    };
+    if (updateAnswer_) {
+        go(*updateAnswer_);
+        return;
+    }
+    auto* w = new juce::AlertWindow(tr("Update from library"), tr("The version in My amps replaces this amp in the project: the changes made here are lost."),
+                                    juce::MessageBoxIconType::WarningIcon, this);
+    w->addButton(tr("Update"), 1);
+    w->addButton(tr("Cancel"), 0, juce::KeyPress(juce::KeyPress::escapeKey));
+    w->enterModalState(true, juce::ModalCallbackFunction::create([go](int r) { go(r == 1); }), true);
+}
+
+void BuilderPage::doUpdate() {
+    std::string error;
+    const auto stored = UserAmpLibraryUi::library().load(recipe_->id, &error);
+    if (!stored) {
+        setMessage(slot_, tr("Could not load from My amps:") + " " + juce::String::fromUTF8(error.c_str()), kRefused);
+        refreshLibrary();
+        return;
+    }
+    // The project's copy is replaced entirely: blocks, name, colour and edits are the library's (a library amp saved without edits has none).
+    if (apply(*stored)) {
+        selected_ = -1;
+        rebuild();
+        setMessage(slot_, tr("Updated from My amps"), look_.label());
+    }
 }
 
 int BuilderPage::gainCount() const {
@@ -311,6 +520,7 @@ bool BuilderPage::apply(const sas::AmpRecipe& next) {
         return false;
     }
     localError_.clear();
+    message_.clear();
     processor_.setUserRecipe(slot_, next);
     recipe_ = next;
     rebuild();
@@ -462,13 +672,21 @@ void BuilderPage::clickColour(int i) {
 void BuilderPage::updateStatus() {
     juce::String text, tip;
     juce::Colour colour = look_.label();
-    if (recipe_ && slot_ >= 0) {
+    const auto st = recipe_ && slot_ >= 0 ? processor_.userAmpStatus(slot_) : UserAmpStatus{};
+    if (recipe_ && slot_ >= 0 && check_ != nullptr && check_->slot == slot_) {
+        text = tr(juce::String::fromUTF8(kChecking));
+        tip = tr("The amp is checked on the full grid of knob settings before it goes to My amps; it keeps playing meanwhile.");
+    } else if (recipe_ && slot_ >= 0 && localError_.isEmpty() && message_.isNotEmpty() && messageSlot_ == slot_ &&
+               st.state != UserAmpStatus::State::Failed) {  // what the last save or update said (a refusal of the amp itself comes first)
+        text = message_;
+        tip = messageTip_.isNotEmpty() ? messageTip_ : message_;
+        colour = messageColour_;
+    } else if (recipe_ && slot_ >= 0) {
         if (localError_.isNotEmpty()) {
             text = tr("Not built:") + " " + localError_;
             tip = text;
             colour = kRefused;
         } else {
-            const auto st = processor_.userAmpStatus(slot_);
             using State = UserAmpStatus::State;
             tip = tr("Every change is built and checked; the amp plays the last version that passed.");
             if (st.state == State::Building) {
@@ -547,6 +765,7 @@ void BuilderPage::rebuild() {
             panelCaption_.setText(tr("Click a block to choose its variant."), juce::dontSendNotification);
         }
     }
+    updateLibraryButtons();
     resized();
     repaint();
 }

@@ -10,6 +10,7 @@
 #include <array>
 #include <condition_variable>
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <map>
 #include <mutex>
@@ -54,6 +55,13 @@ public:
     // The slot's newest recipe, with its edits, validated on the Full grid on the calling thread (seconds): Ready, or Failed with the
     // reasons; Empty when the slot holds none. Changes nothing in the slot.
     UserAmpStatus validateFull(int slot) const;
+    // `recipe` validated on the Full grid on the calling thread: Ready, or Failed with the reasons.
+    static UserAmpStatus validateRecipeFull(const sas::AmpRecipe& recipe);
+    // The same, on the service's checking thread (not the build thread: the slots keep building meanwhile), for "Save to My amps": `done`
+    // gets the verdict there. Checks run one after the other. `check` replaces the validation (the tests force a verdict or a slow check).
+    // The destructor waits for the check running and drops those still waiting (their `done` is never called).
+    using FullCheck = std::function<UserAmpStatus(const sas::AmpRecipe&)>;
+    void checkFullAsync(const sas::AmpRecipe& recipe, std::function<void(UserAmpStatus)> done, FullCheck check = {});
     // The Circuit page's drawings of the amp the slot plays (the default amp's while it has none of its own).
     sas::AmpDrawings drawings(int slot) const;
 
@@ -116,5 +124,12 @@ private:
     std::condition_variable wake_;
     bool quit_ = false;
     std::array<Slot, kSlots> slots_;
-    std::thread worker_;  // last: started once everything above exists
+    // The checking thread's queue (its own lock: a check holds nothing while it runs).
+    std::mutex checkMutex_;
+    std::condition_variable checkWake_;
+    bool checkQuit_ = false;
+    std::deque<std::function<void()>> checks_;
+    void runChecks();
+    std::thread worker_;   // last: started once everything above exists
+    std::thread checker_;
 };

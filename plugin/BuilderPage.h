@@ -9,10 +9,14 @@
 // With no user slot selected the page offers "New amp": a small default amp in the first empty slot, selected in lane A.
 
 #include <juce_gui_basics/juce_gui_basics.h>
+#include <functional>
 #include <memory>
 #include <optional>
+#include <set>
+#include <string>
 #include <vector>
 
+#include "UserAmps.h"
 #include "sas/amp_builder.h"
 
 class SasProcessor;
@@ -61,7 +65,39 @@ public:
     void setName(const juce::String& name);
     void clickColour(int i);
 
+    // "Save to My amps": the slot's recipe is first validated on the Full grid on the user amps' checking thread (seconds: the page says
+    // "Checking for the library…" and the button is off meanwhile); one that fails is not saved (the reasons go to the status line). One that
+    // passes goes to the library; when another amp there has its name, the player is asked: replace that one, save this as a new amp (a new
+    // id and the name "<name> (2)", which the slot's copy takes too), or cancel. The result comes in through pollSave (the editor's timer, and
+    // an async message as soon as the check ends).
+    void clickSave();
+    void pollSave();
+    bool saving() const { return check_ != nullptr; }
+    bool saveEnabled() const { return save_.isEnabled(); }
+    // "Update from library": the library's version of the slot's amp (same id) replaces the project's copy, with its edits, after the player
+    // confirms. Off (with a tip saying why) when the library has no amp with that id.
+    void clickUpdate();
+    bool updateEnabled() const { return update_.isEnabled(); }
+    juce::String updateTooltip() { return update_.getTooltip(); }
+    juce::String statusTooltip() { return status_.getTooltip(); }
+    // Reads which amps the library has again (the editor calls it when it reads the library for its list).
+    void refreshLibrary();
+    std::function<void()> onLibraryChanged;  // after a save or an update: the editor reads the library again
+
+    // For the tests: answers for the dialogs (none: the dialog is shown), and a replacement for the Full check.
+    enum class NameClash { Replace, SaveAsNew, Cancel };
+    void setNameClashAnswer(std::optional<NameClash> a) { nameClashAnswer_ = a; }
+    void setUpdateConfirmAnswer(std::optional<bool> a) { updateAnswer_ = a; }
+    void setFullCheck(std::function<UserAmpStatus(const sas::AmpRecipe&)> check) { fullCheck_ = std::move(check); }
+
 private:
+    struct SaveCheck;
+    void finishSave(const sas::AmpRecipe& checked, int slot, const UserAmpStatus& verdict);
+    void saveToLibrary(sas::AmpRecipe recipe, int slot, std::optional<NameClash> clash);
+    void askNameClash(const std::string& ampName, std::function<void(NameClash)> answer);
+    void doUpdate();
+    void setMessage(int slot, const juce::String& text, juce::Colour colour, const juce::String& tip = {});
+    void updateLibraryButtons();
     class Card;
     class Swatch;
 
@@ -83,6 +119,16 @@ private:
     std::optional<sas::AmpRecipe> recipe_;  // the slot's newest recipe, as the page shows it
     int selected_ = -1;
     juce::String localError_;  // the builder's reason for refusing the last change; cleared by the next change it takes
+    // What the last save or update said (for the slot `messageSlot_`); cleared by the next change of the recipe.
+    juce::String message_, messageTip_;
+    juce::Colour messageColour_;
+    int messageSlot_ = -1;
+    std::shared_ptr<SaveCheck> check_;  // the Full check of "Save to My amps" running; null when none
+    std::set<std::string> libraryIds_;  // the ids of the amps in the library, as last read
+    juce::uint32 libraryReadMs_ = 0;
+    std::optional<NameClash> nameClashAnswer_;
+    std::optional<bool> updateAnswer_;
+    std::function<UserAmpStatus(const sas::AmpRecipe&)> fullCheck_;
 
     juce::Label nameCaption_, colourCaption_, panelCaption_, status_, emptyNote_;
     juce::TextEditor name_;

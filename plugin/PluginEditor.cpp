@@ -2,6 +2,7 @@
 #include "PluginEditor.h"
 #include "CircuitPage.h"
 #include "BuilderPage.h"
+#include "UserAmpLibraryUi.h"
 #include "UiSettings.h"
 #include "IconData.h"
 #include "TubeData.h"
@@ -234,6 +235,24 @@ SasEditor::SasEditor(SasProcessor& p)
     addChildComponent(*circuitPage_);
     builderPage_ = std::make_unique<BuilderPage>(p, look_);
     addChildComponent(*builderPage_);
+    builderPage_->onLibraryChanged = [this] { reloadLibrary(); };
+    // My amps: read when the editor opens, after a save or an update, and when the mouse comes onto the amp list (a file copied in by hand).
+    libraryNote_.setFont(AmpLookAndFeel::font(11.5f));
+    libraryNote_.setJustificationType(juce::Justification::centredLeft);
+    libraryNote_.setMinimumHorizontalScale(1.0f);
+    libraryNote_.setColour(juce::Label::textColourId, juce::Colour(0xffe0584a));
+    addChildComponent(libraryNote_);
+    struct ListHover final : juce::MouseListener {
+        std::function<void()> onEnter;
+        void mouseEnter(const juce::MouseEvent&) override { if (onEnter) onEnter(); }
+    };
+    auto hover = std::make_unique<ListHover>();
+    hover->onEnter = [this] {
+        if (juce::Time::getMillisecondCounter() - libraryReadMs_ > 1500) reloadLibrary();
+    };
+    ampList_.addMouseListener(hover.get(), true);
+    listHover_ = std::move(hover);
+    reloadLibrary();
     for (auto* t : {&rackTab_, &tunerTab_, &circuitTab_, &builderTab_}) {
         t->setClickingTogglesState(true);
         t->setRadioGroupId(7);
@@ -262,6 +281,7 @@ SasEditor::SasEditor(SasProcessor& p)
 
 SasEditor::~SasEditor() {
     multiPanel_.reset();
+    if (listHover_) ampList_.removeMouseListener(listHover_.get());
     ampList_.setModel(nullptr);
     setLookAndFeel(nullptr);
 }
@@ -342,6 +362,16 @@ void SasEditor::refreshAmpList() {
             shown_.insert(shown_.end(), fav.begin(), fav.end());
         }
     }
+    // My amps: the player's library, by name (choosing one loads it into a user slot, or selects the slot that holds it).
+    {
+        std::vector<int> mine;
+        for (std::size_t k = 0; k < library_.size(); ++k)
+            if (query.isEmpty() || juce::String::fromUTF8(library_[k].name.c_str()).containsIgnoreCase(query)) mine.push_back(kLibraryRow - int(k));
+        if (!mine.empty()) {
+            shown_.push_back(-7);
+            shown_.insert(shown_.end(), mine.begin(), mine.end());
+        }
+    }
     // Grouped by character, each group in alphabetical order; a group only shows when something in it matches.
     static const char* const kGroups[] = {"clean", "crunch", "highgain", "bass", "other"};
     const auto& defs = processor_.amps();
@@ -375,10 +405,50 @@ void SasEditor::refreshAmpList() {
     ampList_.repaint();
 }
 
+void SasEditor::reloadLibrary() {
+    library_ = UserAmpLibraryUi::library().list();  // a file that cannot be read is left out
+    libraryReadMs_ = juce::Time::getMillisecondCounter();
+    refreshAmpList();
+    if (builderPage_) builderPage_->refreshLibrary();
+}
+
+bool SasEditor::libraryEntryEnabled(int entry) const {
+    return entry >= 0 && entry < int(library_.size()) && UserAmpLibraryUi::canChoose(processor_, library_[std::size_t(entry)].id);
+}
+
+void SasEditor::chooseLibraryAmp(int entry) {
+    if (entry < 0 || entry >= int(library_.size())) return;
+    juce::String message;
+    if (UserAmpLibraryUi::choose(processor_, library_[std::size_t(entry)].id, &message) < 0) {
+        showLibraryNote(message);
+        reloadLibrary();  // a file that went bad leaves the list
+        return;
+    }
+    showLibraryNote({});
+    refreshUserAmp();  // the slot chosen, shown at once
+}
+
+void SasEditor::showLibraryNote(const juce::String& text) {
+    libraryNote_.setText(text, juce::dontSendNotification);
+    libraryNote_.setTooltip(text);
+    libraryNote_.setVisible(text.isNotEmpty());
+    libraryNoteUntilMs_ = juce::Time::getMillisecondCounter() + 8000;
+    if (getWidth() > 0) resized();
+}
+
 void SasEditor::paintListBoxItem(int row, juce::Graphics& g, int w, int h, bool selected) {
     if (row < 0 || row >= int(shown_.size())) return;
+    if (shown_[std::size_t(row)] <= kLibraryRow) {  // an amp of My amps (dimmed when no slot can take it)
+        const auto k = std::size_t(kLibraryRow - shown_[std::size_t(row)]);
+        if (k >= library_.size()) return;
+        const bool can = UserAmpLibraryUi::canChoose(processor_, library_[k].id);
+        g.setColour(look_.text().withAlpha(can ? 0.8f : 0.35f));
+        g.setFont(AmpLookAndFeel::font(14.0f, false, 0.01f));
+        g.drawText(juce::String::fromUTF8(library_[k].name.c_str()), 12, 0, w - 16, h, juce::Justification::centredLeft);
+        return;
+    }
     if (shown_[std::size_t(row)] < 0) {  // the header of a group
-        static const char* const kTitles[] = {"Clean amps", "Crunch amps", "High-gain amps", "Bass amps", "Other", "Favorites"};
+        static const char* const kTitles[] = {"Clean amps", "Crunch amps", "High-gain amps", "Bass amps", "Other", "Favorites", "My amps"};
         g.setColour(look_.label());
         g.setFont(AmpLookAndFeel::font(10.5f, true, 0.12f));
         g.drawText(tr(kTitles[-shown_[std::size_t(row)] - 1]).toUpperCase(), 10, 4, w - 14, h - 4, juce::Justification::centredLeft);
@@ -400,6 +470,13 @@ void SasEditor::paintListBoxItem(int row, juce::Graphics& g, int w, int h, bool 
 void SasEditor::selectedRowsChanged(int lastRow) {
     if (lastRow < 0 || lastRow >= int(shown_.size())) return;
     const int amp = shown_[std::size_t(lastRow)];
+    if (amp <= kLibraryRow) {  // an amp of My amps: into a user slot (or the slot that holds it); the list then shows that slot
+        chooseLibraryAmp(kLibraryRow - amp);
+        juce::MessageManager::callAsync([safe = juce::Component::SafePointer<SasEditor>(this)] {
+            if (safe != nullptr) safe->refreshAmpList();
+        });
+        return;
+    }
     if (amp < 0) {  // a header cannot be chosen: the list goes back to the amp in use
         juce::MessageManager::callAsync([safe = juce::Component::SafePointer<SasEditor>(this)] {
             if (safe != nullptr) safe->refreshAmpList();
@@ -640,7 +717,9 @@ void SasEditor::timerCallback() {
     if (tick_++ % 8 != 0) return;  // the rest at about 4 Hz
     // Follows the amp parameter when the host or a restored state changes it, and the new builds of a user amp.
     refreshUserAmp();
+    builderPage_->pollSave();  // a "Save to My amps" check may end while another page is shown
     if (page_ == 3) refreshBuilder();
+    if (libraryNote_.isVisible() && juce::Time::getMillisecondCounter() > libraryNoteUntilMs_) showLibraryNote({});
     updateCabMode();
     if (face_) face_->repaint();  // the jacks follow the parameter
     refreshNam();
@@ -951,7 +1030,9 @@ void SasEditor::resized() {
         ampCaption_.setVisible(false);  // the logo and the list say what this is
         ampSearch_.setBounds(col.removeFromTop(24));
         col.removeFromTop(4);
-        ampList_.setBounds(col.removeFromTop(std::max(5 * 26 + 14, col.getHeight() - 174)));  // the room the controls below leave: it scrolls when the amps do not fit
+        auto listArea = col.removeFromTop(std::max(5 * 26 + 14, col.getHeight() - 174));  // the room the controls below leave: it scrolls when the amps do not fit
+        if (libraryNote_.isVisible()) libraryNote_.setBounds(listArea.removeFromBottom(34).withTrimmedTop(2));  // why a My amps entry did not load
+        ampList_.setBounds(listArea);
         col.removeFromTop(gap);
         jackCaption_.setBounds(col.removeFromTop(16));
         jack_.setBounds(col.removeFromTop(24));

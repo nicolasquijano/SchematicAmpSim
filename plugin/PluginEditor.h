@@ -8,6 +8,7 @@
 #include "AmpFace.h"
 #include "PluginProcessor.h"
 #include "sas/amp_def.h"
+#include "sas/amp_library.h"
 #include "sas/eq.h"
 #include "sas/tuner.h"
 
@@ -255,8 +256,21 @@ public:
     juce::Slider& headerInputKnob() { return headInKnob_; }  // the input and output levels, in the header with the meters
     juce::Slider& headerOutputKnob() { return headOutKnob_; }
     float totalCpu() const;  // the cost of the modules of the rack, in percent of a block
+    // My amps (the "My amps" section of the amp list): the library's amps as last read, read again now, whether an entry can be chosen (a
+    // slot holds it already or one is free), choosing one (UserAmpLibraryUi::choose), and the note under the list when it could not be.
+    const std::vector<sas::LibraryEntry>& libraryEntries() const { return library_; }
+    void reloadLibrary();
+    bool libraryEntryEnabled(int entry) const;
+    void chooseLibraryAmp(int entry);
+    juce::String libraryMessage() const { return libraryNote_.getText(); }
 
 private:
+    static constexpr int kLibraryRow = -1000;  // shown_: kLibraryRow - k is the k-th amp of library_
+    std::vector<sas::LibraryEntry> library_;
+    juce::Label libraryNote_;
+    juce::uint32 libraryNoteUntilMs_ = 0, libraryReadMs_ = 0;
+    std::unique_ptr<juce::MouseListener> listHover_;
+    void showLibraryNote(const juce::String& text);
     // The amp list (a ListBox over the amp parameter's choices).
     int getNumRows() override;
     void paintListBoxItem(int row, juce::Graphics&, int w, int h, bool selected) override;
