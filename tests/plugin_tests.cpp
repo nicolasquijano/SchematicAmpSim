@@ -5462,12 +5462,12 @@ TEST_CASE("the Builder page creates a new amp in the first empty slot", "[ui]") 
     CHECK(rig.p.userRecipe(2)->name == "My amp");
     page.clickColour(3);
     CHECK(rig.p.userRecipe(2)->colour == BuilderPage::colours()[3].toStdString());
-    // Every slot taken: the new amp goes to slot 1.
+    // Every slot taken: no new amp, it would overwrite one of the player's (see the test below).
     for (int s = 3; s < SasProcessor::kUserSlots; ++s) rig.p.setUserRecipe(s, twoStageUserRecipe("Full"));
     page.setSlot(-1);
     page.clickNewAmp();
-    CHECK(rig.p.userRecipe(0)->name == "My amp");
-    CHECK(page.slot() == 0);
+    CHECK(rig.p.userRecipe(0)->name == "Taken 1");
+    CHECK(page.slot() == -1);
     i18n::useForSession(before);
 }
 
@@ -5510,9 +5510,9 @@ TEST_CASE("the Builder page can be rendered to a picture", "[.screenshots]") {
         out.truncate();
         juce::PNGImageFormat().writeImageToStream(img, out);
     };
-    for (auto lang : {i18n::Language::English, i18n::Language::German, i18n::Language::Japanese}) {
+    for (auto lang : {i18n::Language::English, i18n::Language::German, i18n::Language::French, i18n::Language::Japanese}) {
         i18n::useForSession(lang);
-        const juce::String suffix = lang == i18n::Language::English ? "en" : lang == i18n::Language::German ? "de" : "ja";
+        const juce::String suffix = lang == i18n::Language::English ? "en" : lang == i18n::Language::German ? "de" : lang == i18n::Language::French ? "fr" : "ja";
         {  // three stages, waited until Ready, the second stage selected
             BuilderRig rig;
             sas::AmpRecipe r = twoStageUserRecipe("Three of them");
@@ -5576,4 +5576,137 @@ TEST_CASE("after a Builder change the editor shows the new amp and the Circuit p
     rig.se->refreshUserAmp();
     CHECK(rig.se->circuitPage().stageCount() == before + 1);  // the third stage's meter
     CHECK(rig.se->circuitPage().wireCount() > wires);
+}
+
+namespace {
+
+// The room the header gave the amp's title before the Builder tab existed (the layout of 39cdb8d, recomputed here from the three tabs' own
+// best widths, which do not depend on the layout): what the title must still have.
+int titleRoomWithThreeTabs(SasEditor& ed, float textWidth) {
+    int head = ed.getWidth() - 200;  // the editor's 12 px padding on both sides, the 168 px amp column and its 8 px gap
+    head -= std::max(58, ed.pageTab(2).getBestWidthForHeight(28)) + 4 + std::max(58, ed.pageTab(1).getBestWidthForHeight(28)) + 4 +
+            std::max(54, ed.pageTab(0).getBestWidthForHeight(28)) + 14;
+    auto groupWidth = [](int bar) { return 74 + 2 * (bar + 4 + 66 + 4 + 32) + 14; };
+    const int need = int(textWidth) + 24;
+    int bar = 104;
+    while (bar > 24 && head - groupWidth(bar) < need) bar -= 8;
+    return std::max(40, head - groupWidth(bar) - 6);
+}
+
+}  // namespace
+
+TEST_CASE("the header shows the amp's name in every language as it did before the Builder tab", "[ui][i18n]") {
+    JuceInit init;
+    const auto before = i18n::active();
+    SasProcessor p;
+    p.prepareToPlay(48000.0, 512);
+    p.setUserRecipe(0, twoStageUserRecipe("Blackface Clean 2"));
+    REQUIRE(waitForUserAmp(p, 0, 120) == UserState::Ready);
+    // The factory amp with the widest name at the title's font.
+    int widest = 0;
+    float widestW = 0.0f;
+    for (int a = 0; a < p.userSlotFirst(); ++a) {
+        juce::GlyphArrangement g;
+        g.addLineOfText(juce::Font(AmpLookAndFeel::font(26.0f, true, 0.02f)), juce::String(p.amps()[std::size_t(a)].name), 0.0f, 0.0f);
+        if (g.getBoundingBox(0, -1, true).getWidth() > widestW) {
+            widestW = g.getBoundingBox(0, -1, true).getWidth();
+            widest = a;
+        }
+    }
+    const bool print = std::getenv("SAS_PRINT_TITLES") != nullptr;
+    for (auto lang : {i18n::Language::English, i18n::Language::Spanish, i18n::Language::Portuguese, i18n::Language::Italian, i18n::Language::Chinese,
+                      i18n::Language::French, i18n::Language::German, i18n::Language::Japanese, i18n::Language::Russian, i18n::Language::Korean}) {
+        i18n::useForSession(lang);
+        std::unique_ptr<juce::AudioProcessorEditor> base(p.createEditor());
+        auto* ed = dynamic_cast<SasEditor*>(base.get());
+        REQUIRE(ed != nullptr);
+        for (int width : {1000, 920}) {
+            base->setSize(width, 560);
+            for (int amp : {widest, p.userSlotFirst()}) {
+                setParam(p, ids::amp, float(amp));
+                ed->refreshUserAmp();
+                ed->resized();
+                const float text = ed->titleTextWidth();
+                const int room = ed->titleBounds().getWidth(), old = titleRoomWithThreeTabs(*ed, text);
+                if (print)
+                    std::printf("%-10s %4d  %-20s text %4.0f  room before %4d  now %4d\n", i18n::languageName(lang).toRawUTF8(), width,
+                                ed->titleText().toRawUTF8(), text, old, room);
+                INFO("language " << int(lang) << ", width " << width << ", " << ed->titleText() << ": text " << text << ", room " << room << ", before " << old);
+                CHECK(room >= std::min(old, int(std::ceil(text))));  // as visible as before: all of it if it all showed, else no less room
+                if (width == 1000) CHECK(text * 0.5f <= float(room));  // paint squeezes it down to half before it cuts it with "..."
+            }
+        }
+    }
+    i18n::useForSession(before);
+}
+
+TEST_CASE("a new build of a user amp keeps the Circuit page's pending edit and hover", "[ui]") {
+    JuceInit init;
+    SasProcessor p;
+    readySlot(p, 4, twoStageUserRecipe("Two quick edits"));
+    const int amp = p.userSlotFirst() + 4;
+    std::unique_ptr<juce::AudioProcessorEditor> ed(p.createEditor());
+    auto* se = dynamic_cast<SasEditor*>(ed.get());
+    REQUIRE(se != nullptr);
+    ed->setSize(1000, 560);
+    se->refreshUserAmp();
+    se->selectPage(2);
+    auto& page = se->circuitPage();
+    int g1 = -1, g2 = -1;
+    for (int i = 0; i < page.editableCount(); ++i) {
+        if (page.editableName(i) == "G1_RK") g1 = i;
+        if (page.editableName(i) == "G2_RK") g2 = i;
+    }
+    REQUIRE(g1 >= 0);
+    REQUIRE(g2 >= 0);
+    // The first edit is sent and validated; the second waits on the page (inside its 350 ms) while the first build lands.
+    page.editValue(g1, 1);
+    page.applyEdits();
+    REQUIRE(p.userAmpStatus(4).state == UserState::Building);
+    page.editValue(g2, 1);
+    page.hoverValue(g2);
+    REQUIRE(waitForUserAmp(p, 4, 120) == UserState::Ready);  // the first edit's build is installed
+    se->refreshUserAmp();                                     // what the editor's timer does next
+    CHECK(page.userEdit("G2_RK") == CircuitPage::UserEdit::Checking);  // still waiting to be sent
+    CHECK(page.hovering());
+    page.applyEdits();
+    REQUIRE(waitForUserAmp(p, 4, 120) == UserState::Ready);
+    const auto r = *p.userRecipe(4);
+    CHECK(r.partFactors.count("G1_RK") == 1);
+    CHECK(r.partFactors.count("G2_RK") == 1);
+    CHECK(p.partFactor(amp, "G2_RK") > 1.0);
+}
+
+TEST_CASE("New amp never overwrites a user amp: with every slot in use it is disabled", "[ui]") {
+    JuceInit init;
+    BuilderRig rig;
+    for (int s = 0; s < SasProcessor::kUserSlots; ++s) rig.p.setUserRecipe(s, twoStageUserRecipe("Mine " + std::to_string(s + 1)));
+    rig.se->selectPage(3);
+    auto& page = rig.se->builderPage();
+    page.setSlot(-1);
+    page.refresh();
+    CHECK(page.newAmpVisible());
+    CHECK_FALSE(page.newAmpEnabled());
+    CHECK(page.newAmpTooltip() == tr("All user amp slots are in use."));
+    page.clickNewAmp();
+    for (int s = 0; s < SasProcessor::kUserSlots; ++s) CHECK(rig.p.userRecipe(s)->name == "Mine " + std::to_string(s + 1));
+    CHECK(page.slot() == -1);
+}
+
+TEST_CASE("New amp on an empty user slot selected in lane A makes the amp there", "[ui]") {
+    JuceInit init;
+    BuilderRig rig;
+    for (int s = 0; s < SasProcessor::kUserSlots; ++s)
+        if (s != 5 && s != 6) rig.p.setUserRecipe(s, twoStageUserRecipe("Mine " + std::to_string(s + 1)));
+    rig.se->selectPage(3);
+    auto& page = rig.se->builderPage();
+    page.setSlot(6);  // slot 6 is selected and empty (5, the first empty one, is not)
+    page.refresh();
+    CHECK(page.newAmpVisible());
+    CHECK(page.newAmpEnabled());
+    page.clickNewAmp();
+    REQUIRE(rig.p.userRecipe(6).has_value());
+    CHECK(rig.p.userRecipe(6)->blocks.size() == 6);
+    CHECK_FALSE(rig.p.userRecipe(5).has_value());
+    CHECK(rig.p.userRecipe(0)->name == "Mine 1");
 }

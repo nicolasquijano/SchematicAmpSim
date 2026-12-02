@@ -866,6 +866,7 @@ const std::unordered_map<std::string, std::string>& chineseTable() {
     {"No master volume", "无总音量"},
     {"Long-tailed pair", "长尾对"},
     {"Cathodyne", "阴极输出倒相（分负载）"},
+    {"All user amp slots are in use.", "所有用户音箱槽位都已占用。"},
     };
     return table;
 }

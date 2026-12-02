@@ -49,6 +49,8 @@ public:
     bool removeVisible(int card) const;   // that card can be removed (a gain stage but the first, or the follower)
     bool followerAddVisible() const;
     bool newAmpVisible() const { return newAmp_.isVisible(); }
+    bool newAmpEnabled() const { return newAmp_.isEnabled(); }
+    juce::String newAmpTooltip() { return newAmp_.getTooltip(); }
     juce::String statusText() const { return status_.getText(); }
     void clickCard(int i);
     void clickVariant(const juce::String& variantId);  // a variant of the selected card's kind, by id ("hot")
@@ -70,6 +72,8 @@ private:
     void updateStatus();
     void restyle();
     void selectSlotInLaneA(int slot);
+    int newAmpSlot() const;  // where "New amp" puts the amp: the selected slot if empty, else the first empty one; -1 when all are in use
+    void updateNewAmp();     // "New amp" is disabled (with a tip saying why) when every slot holds an amp
     juce::String kindTitle(int i) const;  // "Input", "Stage 2", ...
     int gainCount() const;
 

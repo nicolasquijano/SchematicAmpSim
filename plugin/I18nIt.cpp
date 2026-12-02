@@ -866,6 +866,7 @@ const std::unordered_map<std::string, std::string>& italianTable() {
     {"No master volume", "Senza volume master"},
     {"Long-tailed pair", "Coppia a coda lunga"},
     {"Cathodyne", "Cathodyne (carico diviso)"},
+    {"All user amp slots are in use.", "Tutti gli slot degli ampli utente sono occupati."},
     };
     return table;
 }

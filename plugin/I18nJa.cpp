@@ -866,6 +866,7 @@ const std::unordered_map<std::string, std::string>& japaneseTable() {
     {"No master volume", "マスターボリュームなし"},
     {"Long-tailed pair", "ロングテールペア"},
     {"Cathodyne", "カソダイン（分割負荷）"},
+    {"All user amp slots are in use.", "ユーザーアンプのスロットはすべて使用中です。"},
     };
     return table;
 }

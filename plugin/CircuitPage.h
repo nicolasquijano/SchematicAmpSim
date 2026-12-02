@@ -89,6 +89,7 @@ public:
         return n;
     }
     void hoverValue(int i) { valueHover_ = i < 0 ? -1 : editableIndex(i); repaint(); }  // for the tests: the mouse is on this component
+    bool hovering() const { return valueHover_ >= 0; }  // for the tests: the mouse is on a component of the drawing
     // What the component does in the circuit (the role the page tells the user about when the mouse is on it); empty when unknown.
     juce::String roleOf(const juce::String& name) const {
         const auto& m = view_ > 0 && view_ == int(drawings_.size()) - 1 ? powerRoles_ : roles_;  // the power amp's drawing has its own netlist

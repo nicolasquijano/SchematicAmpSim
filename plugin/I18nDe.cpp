@@ -866,6 +866,7 @@ const std::unordered_map<std::string, std::string>& germanTable() {
     {"No master volume", "Ohne Master-Lautstärke"},
     {"Long-tailed pair", "Differenzverstärker (Long Tail)"},
     {"Cathodyne", "Cathodyne (geteilte Last)"},
+    {"All user amp slots are in use.", "Alle Plätze für eigene Amps sind belegt."},
     };
     return table;
 }

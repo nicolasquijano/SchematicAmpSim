@@ -144,7 +144,7 @@ juce::StringArray BuilderPage::strings() {
                         juce::String::fromUTF8("Building\xe2\x80\xa6"), "Ready: stable, level matched", "Refused:", "Not built:",
                         "Every change is built and checked; the amp plays the last version that passed.", "Save to My amps", "Update from library",
                         "Click a block to choose its variant.",
-                        "Select a user amp in lane A to build it, or start a new one."};
+                        "Select a user amp in lane A to build it, or start a new one.", "All user amp slots are in use."};
     for (const char* kind : {"input", "gain", "follower", "stack", "master", "pi"})  // the power sections' labels are tube counts and names
         for (const auto* v : sas::embeddedBlocks().variants(kind)) s.addIfNotAlreadyThere(juce::String(v->label));
     return s;
@@ -245,6 +245,7 @@ void BuilderPage::refresh() {
         rebuild();
     }
     updateStatus();
+    if (!recipe_) updateNewAmp();
 }
 
 int BuilderPage::gainCount() const {
@@ -408,12 +409,22 @@ void BuilderPage::selectSlotInLaneA(int slot) {
     processor_.resetTubes(0);  // as the amp list does: the new amp comes with its own tubes
 }
 
+int BuilderPage::newAmpSlot() const {
+    if (slot_ >= 0 && !processor_.userRecipe(slot_)) return slot_;  // the selected slot is empty: the amp goes there
+    for (int s = 0; s < SasProcessor::kUserSlots; ++s)
+        if (!processor_.userRecipe(s)) return s;
+    return -1;  // every slot holds an amp: a new one would overwrite the player's, so there is none
+}
+
+void BuilderPage::updateNewAmp() {
+    const bool can = newAmpSlot() >= 0;
+    newAmp_.setEnabled(can);
+    newAmp_.setTooltip(can ? juce::String() : tr("All user amp slots are in use."));
+}
+
 void BuilderPage::clickNewAmp() {
-    int target = -1;
-    if (slot_ >= 0 && !processor_.userRecipe(slot_)) target = slot_;  // the selected slot is empty: the amp goes there
-    for (int s = 0; s < SasProcessor::kUserSlots && target < 0; ++s)
-        if (!processor_.userRecipe(s)) target = s;
-    if (target < 0) target = 0;
+    const int target = newAmpSlot();
+    if (target < 0) return;
     sas::AmpRecipe r = UserAmps::defaultRecipe();  // input/high, gain/normal, stack/marshall, master/volume, pi/longtail, power/el34x4
     r.name = tr("My amp").toStdString();
     r.colour = colours()[0].toStdString();

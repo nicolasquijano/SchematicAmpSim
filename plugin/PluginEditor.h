@@ -240,6 +240,12 @@ public:
     // new build of it (its knobs, theme and Circuit drawing); gives the Builder page the user slot selected in lane A (none for a factory amp).
     void refreshUserAmp();
     void refreshBuilder();
+    // For the tests: the amp's name in the header, the room resized() gave it, and the width its text needs at the title's font (wider than the
+    // room: paint squeezes it, then cuts it with "...").
+    juce::String titleText() const { return title_; }
+    juce::Rectangle<int> titleBounds() const { return titleBounds_; }
+    float titleTextWidth() const;
+    juce::TextButton& pageTab(int i) { return i == 0 ? rackTab_ : i == 1 ? tunerTab_ : i == 2 ? circuitTab_ : builderTab_; }
     // The input and output meters in the header (always there, whatever the page).
     float headerInputDb() const { return headIn_.levelDb(); }
     float headerOutputDb() const { return headOut_.levelDb(); }
@@ -356,7 +362,9 @@ private:
     juce::Rectangle<int> cpuBounds_, titleBounds_;  // the amp's name: what is left of the header to the left of the level meters
     std::unique_ptr<CircuitPage> circuitPage_;
     std::unique_ptr<BuilderPage> builderPage_;
-    unsigned shownUserRevision_ = 0;  // processor_.userAmpRevision() of the user amp shown, when it was shown
+    unsigned shownUserRevision_ = 0;  // processor_.userAmpRevision() of the user amp shown, last seen
+    std::size_t shownUserLook_ = 0;   // userAmpLook() of the user amp shown, when it was shown
+    static std::size_t userAmpLook(const sas::AmpDef& def);  // a hash of what showAmp takes from a user amp
     std::unique_ptr<RackPage> rackPage_;  // declared last: it goes first, and lets go of the panels
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(SasEditor)

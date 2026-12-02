@@ -866,6 +866,7 @@ const std::unordered_map<std::string, std::string>& koreanTable() {
     {"No master volume", "마스터 볼륨 없음"},
     {"Long-tailed pair", "롱테일 페어"},
     {"Cathodyne", "캐소다인 (분할 부하)"},
+    {"All user amp slots are in use.", "사용자 앰프 슬롯이 모두 사용 중입니다."},
     };
     return table;
 }

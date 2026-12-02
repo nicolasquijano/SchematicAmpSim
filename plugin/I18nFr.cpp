@@ -824,7 +824,7 @@ const std::unordered_map<std::string, std::string>& frenchTable() {
     {"Bright Lo", "Brillant Bas"},
     {"Normal Hi", "Normal Haut"},
     {"Normal Lo", "Normal Bas"},
-    {"Builder", "Constructeur"},
+    {"Builder", "Atelier"},
     {"Input", "Entrée"},
     {"Stage {n}", "Étage {n}"},
     {"Follower", "Suiveur"},
@@ -864,8 +864,9 @@ const std::unordered_map<std::string, std::string>& frenchTable() {
     {"Baxandall tone stack", "Tonalité Baxandall"},
     {"Master volume", "Volume master"},
     {"No master volume", "Sans volume master"},
-    {"Long-tailed pair", "Paire à longue queue"},
+    {"Long-tailed pair", "Paire différentielle (long-tail)"},
     {"Cathodyne", "Cathodyne (charge répartie)"},
+    {"All user amp slots are in use.", "Tous les emplacements d'amplis utilisateur sont occupés."},
     };
     return table;
 }

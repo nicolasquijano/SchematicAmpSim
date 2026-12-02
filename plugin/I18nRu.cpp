@@ -824,7 +824,7 @@ const std::unordered_map<std::string, std::string>& russianTable() {
     {"Bright Lo", "Яркий Низ"},
     {"Normal Hi", "Обычный Верх"},
     {"Normal Lo", "Обычный Низ"},
-    {"Builder", "Конструктор"},
+    {"Builder", "Сборка"},
     {"Input", "Вход"},
     {"Stage {n}", "Каскад {n}"},
     {"Follower", "Повторитель"},
@@ -866,6 +866,7 @@ const std::unordered_map<std::string, std::string>& russianTable() {
     {"No master volume", "Без мастер-громкости"},
     {"Long-tailed pair", "Дифференциальный каскад"},
     {"Cathodyne", "Катодин (разделённая нагрузка)"},
+    {"All user amp slots are in use.", "Все ячейки пользовательских усилителей заняты."},
     };
     return table;
 }

@@ -460,9 +460,24 @@ void SasEditor::refreshUserAmp() {
         return;
     }
     if (!processor_.isUserAmp(shownAmp_)) return;
-    // A new build of the user amp shown was installed (a change on the Builder page, a part edit, a project): its knobs, its theme and the
-    // Circuit page's drawing come from the new amp.
-    if (processor_.userAmpRevision(shownAmp_ - processor_.userSlotFirst()) != shownUserRevision_) showAmp(shownAmp_);
+    // A new build of the user amp shown was installed. When its blocks, name or colour changed (a change on the Builder page, a project), its
+    // knobs, theme and Circuit drawing come from the new amp. A build that only plays new component edits (the Circuit page's own) changes
+    // none of them: the amp is not shown again, so the page keeps the edits still waiting to be sent and the part under the mouse.
+    const unsigned revision = processor_.userAmpRevision(shownAmp_ - processor_.userSlotFirst());
+    if (revision == shownUserRevision_) return;
+    shownUserRevision_ = revision;
+    if (userAmpLook(processor_.amps()[std::size_t(shownAmp_)]) != shownUserLook_) showAmp(shownAmp_);
+}
+
+std::size_t SasEditor::userAmpLook(const sas::AmpDef& def) {
+    // What showAmp builds from a user amp: its name, theme, knobs and circuits (the netlists come from the blocks alone; the component edits
+    // are played on top of them, not written into them).
+    std::string s = def.name + '\n' + def.preamp.netlistText + '\n' + def.power.netlistText;
+    for (const auto& st : def.preamp.stages) s += '\n' + st.netlistText;
+    for (const auto& u : def.ui) s += '\n' + u.param;
+    const auto& t = def.theme;
+    for (auto c : {t.background, t.panel, t.edge, t.accent, t.label, t.text, t.knobTop, t.knobBottom, t.pointer}) s += ' ' + std::to_string(c);
+    return std::hash<std::string>{}(s);
 }
 
 void SasEditor::refreshBuilder() {
@@ -475,7 +490,10 @@ void SasEditor::showAmp(int index) {
     const auto& defs = processor_.amps();
     if (index < 0 || index >= int(defs.size())) return;
     shownAmp_ = index;
-    if (processor_.isUserAmp(index)) shownUserRevision_ = processor_.userAmpRevision(index - processor_.userSlotFirst());
+    if (processor_.isUserAmp(index)) {
+        shownUserRevision_ = processor_.userAmpRevision(index - processor_.userSlotFirst());
+        shownUserLook_ = userAmpLook(defs[std::size_t(index)]);
+    }
     const auto& def = defs[std::size_t(index)];
     title_ = juce::String(def.name);
     circuitPage_->setAmp(def);
@@ -894,6 +912,12 @@ void SasEditor::paint(juce::Graphics& g) {
     g.fillRect(float(left), 49.0f, std::max(0.0f, lineEnd - float(left)), 1.0f);
 }
 
+float SasEditor::titleTextWidth() const {
+    juce::GlyphArrangement glyphs;
+    glyphs.addLineOfText(juce::Font(AmpLookAndFeel::font(26.0f, true, 0.02f)), title_, 0.0f, 0.0f);
+    return glyphs.getBoundingBox(0, -1, true).getWidth();
+}
+
 float SasEditor::totalCpu() const {
     float total = 0.0f;
     const auto& order = processor_.rackOrder();
@@ -946,30 +970,26 @@ void SasEditor::resized() {
     // Right: title and page tabs, then the page.
     {
         auto head = area.removeFromTop(70);  // tall enough for the level knobs
-        // The tabs are as wide as their texts need in the language in use ("Stimmgerät", "Accordeur"), at least what they always were.
-        builderTab_.setBounds(head.removeFromRight(std::max(58, builderTab_.getBestWidthForHeight(28))).withTrimmedTop(6).withHeight(28));
-        head.removeFromRight(4);
-        circuitTab_.setBounds(head.removeFromRight(std::max(58, circuitTab_.getBestWidthForHeight(28))).withTrimmedTop(6).withHeight(28));
-        head.removeFromRight(4);
-        tunerTab_.setBounds(head.removeFromRight(std::max(58, tunerTab_.getBestWidthForHeight(28))).withTrimmedTop(6).withHeight(28));
-        head.removeFromRight(4);
-        rackTab_.setBounds(head.removeFromRight(std::max(54, rackTab_.getBestWidthForHeight(28))).withTrimmedTop(6).withHeight(28));
-        head.removeFromRight(14);
-        // The meters and the level knobs: always there, whatever the page. From the right: the cost, then out (bar, knob, label), then in.
+        // The four tabs are as wide as their texts need in the language in use ("Stimmgerät", "Constructeur") with a small margin (the text's
+        // width + 18), at least 46. The cost of the rack sits under them, right-aligned: the room the tabs take from the amp's name stays what
+        // it was with three tabs and the cost beside them.
+        const int tabsRight = head.getRight();
+        for (juce::TextButton* t : {&builderTab_, &circuitTab_, &tunerTab_, &rackTab_}) {
+            t->setBounds(head.removeFromRight(std::max(46, t->getBestWidthForHeight(28) - 10)).withTrimmedTop(6).withHeight(28));
+            head.removeFromRight(t == &rackTab_ ? 14 : 4);
+        }
+        cpuBounds_ = {tabsRight - 70, head.getY() + 6 + 28 + 6, 70, 16};
+        // The meters and the level knobs: always there, whatever the page. From the right: out (bar, knob, label), then in.
         const int row = head.getCentreY();
         constexpr int kKnob = 66;
         // The amp's name has the left of the header. In a narrow window the level bars give up width (down to a stub) until the name fits; if it still
         // does not, the name is squeezed (see paint).
-        auto groupWidth = [](int bar) { return 74 + 2 * (bar + 4 + kKnob + 4 + 32) + 14; };
-        juce::GlyphArrangement titleGlyphs;
-        titleGlyphs.addLineOfText(juce::Font(AmpLookAndFeel::font(26.0f, true, 0.02f)), title_, 0.0f, 0.0f);
-        const int need = int(titleGlyphs.getBoundingBox(0, -1, true).getWidth()) + 24;
+        auto groupWidth = [](int bar) { return 2 * (bar + 4 + kKnob + 4 + 32) + 14; };
+        const int need = int(titleTextWidth()) + 24;
         int kBar = 104;
         while (kBar > 24 && head.getWidth() - groupWidth(kBar) < need) kBar -= 8;
         titleBounds_ = {head.getX(), 12, std::max(40, head.getWidth() - groupWidth(kBar) - 6), 34};
         int x = head.getRight();
-        x -= 74;
-        cpuBounds_ = {x, row - 8, 70, 16};
         x -= kBar + 4;
         headOut_.setBounds(x, row - 7, kBar, 14);
         x -= kKnob + 4;
