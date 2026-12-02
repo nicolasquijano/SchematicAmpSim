@@ -888,6 +888,11 @@ const std::unordered_map<std::string, std::string>& chineseTable() {
     {"Could not read from My amps:", "“我的音箱”中无法读取："},
     {"Lite and Eco play user amps in Normal.", "Lite 和 Eco 下，用户音箱按 Normal 播放。"},
     {"The output tubes are set by the power block.", "输出管由功放模块决定。"},
+    {"Remove from project", "从项目中移除"},
+    {"Empties this user slot: the amp and its changes leave the project. My amps is not changed.", "清空此槽位：音箱及其改动离开项目。“我的音箱”不变。"},
+    {"Remove this amp from the project? Its changes here are lost; My amps is not changed.", "要从项目中移除这个音箱吗？在这里做的改动会丢失；“我的音箱”不变。"},
+    {"Not loaded from the preset (every user amp slot is in use):", "未从预设载入（所有用户音箱槽位都已占用）："},
+    {"Could not read from the preset:", "预设中无法读取："},
     };
     return table;
 }

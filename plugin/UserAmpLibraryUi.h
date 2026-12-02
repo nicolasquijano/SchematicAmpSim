@@ -48,6 +48,6 @@ void selectInLaneA(SasProcessor& p, int slot);
 // The name "Save as new" gives a copy of `name`: "<name> (n)" with the smallest n >= 2 that no amp of `entries` has.
 std::string nameForCopy(const std::vector<sas::LibraryEntry>& entries, const std::string& name);
 
-juce::StringArray strings();  // the texts shown by the editor's My amps rows (the keys of tr)
+juce::StringArray strings();  // the texts shown by the editor's My amps rows and its preset notes on user amps (the keys of tr)
 
 }  // namespace UserAmpLibraryUi

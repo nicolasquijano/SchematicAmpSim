@@ -8,12 +8,16 @@ version numbers follow [Semantic Versioning](https://semver.org/) (see [docs/REL
 ### Added
 - **Amp Builder** (the **Builder** page): design an amp from blocks and play it. The amp is a row of cards (input, 1 to 5 gain stages, an optional cathode follower, tone stack, master, phase inverter, power section), each with its variants (gain stages cold, normal, hot or with clipping diodes; Marshall, Fender, Vox, Hiwatt or Baxandall stack; long-tailed or cathodyne inverter; two or four EL34, 6L6GC, EL84, 6V6 or KT88). Every build and every edit is checked in the background (it converges, stays quiet with no input, survives a hot input) and level matched to the factory amps; a refused edit is marked red and the last version that passed keeps playing. That check is a quick one: the hot input runs at a few positions of the gain pots. **Save to My amps** runs the full check over every combination of the gain pots (about 15 s with five stages), and an amp that fails it cannot be saved. The Circuit page draws the amp and edits its parts as for a factory amp.
 - **User amps:** eight slots, **User amp 1** to **User amp 8**, after the factory amps in the amp list (lane A and lane B). A project stores a copy of its user amps, so it opens the same on another machine. Each user amp has its own name and panel colour, and a generic face drawn in that colour with its knobs.
-- **My amps:** "Save to My amps" puts a user amp in a library (`Documents\Schematic Amp Sim\Amps\*.sasamp`, one file per amp, shareable by copying it); "My amps" in the amp list loads one into a free slot of any project, and "Update from library" brings the library's version back.
+- **My amps:** "Save to My amps" puts a user amp in a library (`Documents\Schematic Amp Sim\Amps\*.sasamp`, one file per amp, shareable by copying it); "My amps" in the amp list loads one into a free slot of any project, and "Update from library" brings the library's version back. **Remove from project** (Builder page) empties a slot; the library file stays.
+- A preset that carries a user amp puts it in the slot that holds the same amp, else in a free slot (and selects it there); it never empties the slots it does not carry. With every slot in use the preset's amp is not loaded, and the editor says so.
 
 ### Known limitations
 - With five gain stages into the Vox or Baxandall stack and every gain pot near maximum, a 100 Hz hum stays audible after the level matching (the check runs at the normal knob positions).
 - Lite and Eco play user amps in Normal (the editor says so under the quality).
 - One channel per user amp. A Marshall stack after five gain stages is refused (it squeals).
+- The check of a user amp covers its gain pots from 2 to 8 on the knob (0.2 to 0.8 of their travel); settings beyond those are not checked.
+- When a gain stage is removed, the gain knob settings follow the knob position, not the stage: after removing stage 2, the stage that was third plays at GAIN 2's setting.
+- The PHASE and POWER wires of a built amp's power drawing do not light up.
 - Hosts that store the automation of the `amp` parameter as a normalised value map it to another amp now that the list grew (the eight user slots were appended). Saved projects keep their amp: they store its index.
 
 ## [0.9.0-beta] - 2026-11-29

@@ -29,6 +29,24 @@ A host stores every parameter by its **id** and its value. From 1.0 on, and as f
 
 If something has to break, bump MAJOR (or MINOR while 0.x) and say so in the changelog.
 
+### The amp list
+
+Projects and automation name an amp by its index in the `amp` choice list, so no index may move:
+
+- indexes 0 to 32 are the 33 factory amps of 0.9.0-beta, in their `order`;
+- indexes 33 to 40 are the eight user slots ("User amp 1" to "User amp 8"), for good (`SasProcessor::kUserSlotFirst`);
+- a factory amp added later goes AFTER the slots (index 41 on), in its `order`, whatever that `order` is: give it an `order` higher
+  than every amp before it, so the next one lands after it too. `SasProcessor::ampLayout` builds the list; the editor's amp list sorts
+  by name and group, so the player never sees this order.
+- never remove a factory amp: `ampLayout` refuses to start without every amp of 0.9.0-beta (the test "user amp slots sit after the
+  factory amps and leave their indexes alone" names them).
+
+### Released blocks of the Amp Builder
+
+A block (`blocks/<kind>/<id>[@<version>]`: `block.json`, `fragment.net`, `tile.svg` and any other file there, such as an input load) is frozen once released: user
+amps in projects and in My amps name it by kind, id and version and must sound the same. To change one, add a new version folder; never
+edit a released one. The test "released blocks never change" holds a hash of every block's files and fails when one changes.
+
 ## Steps of a release
 
 1. **Prepare**: the working tree is clean (`git status`), the tests pass (`build.cmd test`).

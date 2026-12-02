@@ -4,9 +4,9 @@
 Layout SasProcessor::createLayout(const std::vector<sas::AmpDef>& defs) {
     Layout l;
     juce::StringArray ampNames;
+    // `defs`: the whole amp list in its order (ampLayout), the user slots ("User amp 1" ..) included. A choice list only grows at its end;
+    // which amp a slot holds is project state.
     for (const auto& d : defs) ampNames.add(d.name);
-    // The user slots, once, after the factory amps (a choice list only grows at its end; which amp a slot holds is project state).
-    for (int s = 0; s < kUserSlots; ++s) ampNames.add("User amp " + juce::String(s + 1));
     l.add(std::make_unique<juce::AudioParameterChoice>(juce::ParameterID{ids::amp, kVersion}, "Amp", ampNames, 0));
     l.add(knob(ids::volume, "Preamp Volume", 6.0f));
     l.add(knob(ids::volume2, "Preamp Volume II", 5.0f));
@@ -169,8 +169,14 @@ public:
             if (key < 0 || amp >= int(owner_.defs_.size()) || owner_.sampleRate_ <= 0.0) continue;
             try {
                 sas::Condition cond = keyCondition(key);
-                cond.parts = owner_.playedPartFactors(amp);
-                auto* built = new sas::Chain(sas::applyCondition(owner_.ampDef(amp), cond), owner_.sampleRate_);
+                sas::AmpDef def;
+                {
+                    // The edits and the def together: a user slot's install replaces both under defsLock_, so they are of one build.
+                    const juce::ScopedLock lock(owner_.defsLock_);
+                    cond.parts = owner_.playedPartFactors(amp);
+                    def = owner_.ampDef(amp);
+                }
+                auto* built = new sas::Chain(sas::applyCondition(def, cond), owner_.sampleRate_);
                 runner_.readyKey.store(key);
                 delete runner_.ready.exchange(built);  // replaces a build nobody picked up
             } catch (const std::exception&) {
@@ -295,6 +301,7 @@ void SasProcessor::setUserPartFactors(int slot, const std::map<std::string, doub
     auto recipe = userRecipe(slot);
     if (!recipe) {
         if (factors.empty()) return;  // an empty slot has no edits to clear
+        if (userSlotUnreadable(slot)) return;  // a slot the project could not read keeps its text: no default amp goes over it
         recipe = UserAmps::defaultRecipe();
     }
     if (recipe->partFactors == factors) return;
@@ -304,12 +311,11 @@ void SasProcessor::setUserPartFactors(int slot, const std::map<std::string, doub
 
 void SasProcessor::restoreParts(const juce::ValueTree& tree) {
     // The factory amps' edits; a user slot's are in its recipe (restoreUserAmps), and stay as they are here.
-    const std::size_t factory = std::size_t(userSlotFirst());
     std::vector<std::map<std::string, double>> fresh(defs_.size());
     if (const auto node = tree.getChildWithName("PARTS"); node.isValid())
         for (const auto amp : node)
-            for (std::size_t i = 0; i < factory; ++i)
-                if (defs_[i].id == amp["id"].toString().toStdString())
+            for (std::size_t i = 0; i < defs_.size(); ++i)
+                if (!isUserAmp(int(i)) && defs_[i].id == amp["id"].toString().toStdString())
                     for (const auto part : amp) {
                         const double f = double(part["f"]);
                         if (f >= 0.1 && f <= 10.0) fresh[i][part["n"].toString().toStdString()] = f;
@@ -317,7 +323,8 @@ void SasProcessor::restoreParts(const juce::ValueTree& tree) {
     bool changed[kMaxAmps] = {};
     {
         const juce::ScopedLock lock(partsLock_);
-        for (std::size_t i = factory; i < defs_.size(); ++i) fresh[i] = parts_[i];
+        for (std::size_t i = 0; i < defs_.size(); ++i)
+            if (isUserAmp(int(i))) fresh[i] = parts_[i];
         for (std::size_t i = 0; i < defs_.size(); ++i) changed[i] = parts_[i] != fresh[i];
         parts_ = std::move(fresh);
     }
@@ -414,23 +421,44 @@ void SasProcessor::clearUserSlot(int slot) {
     installUserAmp(slot, UserAmps::emptySlotDef(slot), {});
 }
 
+// ------------------------------------------------------------------ the amp list
+
+// The layout of the amp list, frozen by the 0.9.0 release: projects and automation name an amp by its index, so the 33 factory amps of
+// 0.9.0 keep 0..32, the user slots keep 33..40 for good, and a factory amp added later is appended AFTER the slots (whatever its `order`),
+// never between (docs/RELEASING.md, "The amp list"). Never remove an id from this list.
+std::vector<std::string> SasProcessor::ampLayout(const std::vector<std::string>& factoryIds) {
+    static const std::set<std::string> released{
+        "jcm800_2203",  "plexi_1959",       "afd100",       "twin_65",         "highgain_120",   "ac30_normal",    "tweed_5e3",
+        "triplestack_3ch", "bassman_5f6a",  "hiwatt_dr103", "orange_or120",    "svt_bass300",    "deluxe_reverb",  "boutique_od",
+        "superlead_100", "modbe_100",       "jcm800_2203kk", "lead_c_plus",    "jazz_clean_120", "american_5153",  "british_dual100",
+        "german_ultra", "jcm900_2100",      "jtm45",        "bassbreaker_1830", "gk_800rb",      "german_trio",    "german_trio_ii",
+        "jubilee_2555", "dc30",             "german_fireball", "german_quad",  "nam_loader"};
+    std::vector<std::string> before, after;
+    for (const auto& id : factoryIds) (released.count(id) ? before : after).push_back(id);
+    if (before.size() != std::size_t(kUserSlotFirst))
+        throw std::runtime_error("an amp of the 0.9.0 release is missing: the indexes of the amp list would move");
+    std::vector<std::string> layout = std::move(before);
+    layout.insert(layout.end(), std::size_t(kUserSlots), std::string());
+    layout.insert(layout.end(), after.begin(), after.end());
+    return layout;
+}
+
+std::vector<sas::AmpDef> SasProcessor::laidOutAmps() {
+    std::vector<sas::AmpDef> defs;
+    int slot = 0;
+    for (const auto& id : ampLayout(sas::embeddedAmpIds(true))) defs.push_back(id.empty() ? UserAmps::emptySlotDef(slot++) : sas::loadEmbeddedAmp(id));
+    return defs;
+}
+
 // ------------------------------------------------------------------ lifecycle
 
 SasProcessor::SasProcessor()
     : AudioProcessor(BusesProperties()
                          .withInput("Input", juce::AudioChannelSet::stereo(), true)
                          .withOutput("Output", juce::AudioChannelSet::stereo(), true)),
-      apvts(*this, nullptr, "SAS" /* state tag: part of saved projects */, createLayout([] {
-                std::vector<sas::AmpDef> defs;
-                for (const auto& id : sas::embeddedAmpIds(true)) defs.push_back(sas::loadEmbeddedAmp(id));
-                return defs;
-            }())) {
-    for (const auto& id : sas::embeddedAmpIds(true)) defs_.push_back(sas::loadEmbeddedAmp(id));
-    factoryAmps_ = int(defs_.size());
-    for (int s = 0; s < kUserSlots; ++s) {
-        userPlay_[std::size_t(s)] = UserAmps::emptySlotDef(s);
-        defs_.push_back(userPlay_[std::size_t(s)]);
-    }
+      apvts(*this, nullptr, "SAS" /* state tag: part of saved projects */, createLayout(laidOutAmps())) {
+    defs_ = laidOutAmps();
+    for (int s = 0; s < kUserSlots; ++s) userPlay_[std::size_t(s)] = defs_[std::size_t(kUserSlotFirst + s)];
     // The chain key (makeKey) and partsRev_ hold up to kMaxAmps amps: past that the key would name another amp.
     if (defs_.size() > std::size_t(kMaxAmps)) throw std::runtime_error("more amps than the chain key can name: raise kAmpBits");
     parts_.resize(defs_.size());

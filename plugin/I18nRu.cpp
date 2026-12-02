@@ -888,6 +888,11 @@ const std::unordered_map<std::string, std::string>& russianTable() {
     {"Could not read from My amps:", "Не удалось прочитать в «Моих усилителях»:"},
     {"Lite and Eco play user amps in Normal.", "В Lite и Eco пользовательские усилители играют в Normal."},
     {"The output tubes are set by the power block.", "Выходные лампы задаёт блок усилителя мощности."},
+    {"Remove from project", "Убрать из проекта"},
+    {"Empties this user slot: the amp and its changes leave the project. My amps is not changed.", "Освобождает эту ячейку: усилитель и его изменения уходят из проекта. «Мои усилители» не меняются."},
+    {"Remove this amp from the project? Its changes here are lost; My amps is not changed.", "Убрать этот усилитель из проекта? Изменения, сделанные здесь, пропадут; «Мои усилители» не меняются."},
+    {"Not loaded from the preset (every user amp slot is in use):", "Не загружено из пресета (все ячейки пользовательских усилителей заняты):"},
+    {"Could not read from the preset:", "Не удалось прочитать в пресете:"},
     };
     return table;
 }

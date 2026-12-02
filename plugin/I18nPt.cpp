@@ -888,6 +888,11 @@ const std::unordered_map<std::string, std::string>& portugueseTable() {
     {"Could not read from My amps:", "Não foi possível ler de Meus amps:"},
     {"Lite and Eco play user amps in Normal.", "Lite e Eco tocam os amps de usuário em Normal."},
     {"The output tubes are set by the power block.", "As válvulas de saída são definidas pelo bloco de potência."},
+    {"Remove from project", "Remover do projeto"},
+    {"Empties this user slot: the amp and its changes leave the project. My amps is not changed.", "Esvazia este slot: o amp e suas alterações saem do projeto. Meus amps não muda."},
+    {"Remove this amp from the project? Its changes here are lost; My amps is not changed.", "Remover este amp do projeto? As alterações feitas aqui se perdem; Meus amps não muda."},
+    {"Not loaded from the preset (every user amp slot is in use):", "Não carregado do preset (todos os slots de amp de usuário estão em uso):"},
+    {"Could not read from the preset:", "Não foi possível ler do preset:"},
     };
     return table;
 }

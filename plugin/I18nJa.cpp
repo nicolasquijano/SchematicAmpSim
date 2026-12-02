@@ -888,6 +888,11 @@ const std::unordered_map<std::string, std::string>& japaneseTable() {
     {"Could not read from My amps:", "マイアンプで読めないファイル:"},
     {"Lite and Eco play user amps in Normal.", "Lite と Eco ではユーザーアンプは Normal で鳴ります。"},
     {"The output tubes are set by the power block.", "出力管はパワーブロックで決まります。"},
+    {"Remove from project", "プロジェクトから削除"},
+    {"Empties this user slot: the amp and its changes leave the project. My amps is not changed.", "このスロットを空にします。アンプとその変更はプロジェクトから消えます。マイアンプは変わりません。"},
+    {"Remove this amp from the project? Its changes here are lost; My amps is not changed.", "このアンプをプロジェクトから削除しますか？ここでの変更は失われます。マイアンプは変わりません。"},
+    {"Not loaded from the preset (every user amp slot is in use):", "プリセットから読み込まれませんでした（ユーザーアンプのスロットがすべて使用中）："},
+    {"Could not read from the preset:", "プリセットで読めないもの："},
     };
     return table;
 }

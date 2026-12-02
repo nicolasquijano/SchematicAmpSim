@@ -15,6 +15,8 @@ public:
     ~AmpPanelB() override { stopTimer(); }
 
     int preferredHeight() const { return 380; }
+    void tick() { timerCallback(); }  // for the tests (no message loop)
+    int knobCount() const { return int(knobs_.size()); }
     void resized() override;
     void paint(juce::Graphics& g) override {
         if (const auto* look = dynamic_cast<const AmpLookAndFeel*>(&getLookAndFeel())) paintPanelBoxes(g, *look, panels_);
@@ -26,6 +28,7 @@ private:
 
     SasProcessor& processor_;
     int shownAmp_ = -1;
+    unsigned shownUserRevision_ = 0;  // the build of the user slot shown (SasProcessor::userAmpRevision): a new one rebuilds the panel
     std::vector<PanelBox> panels_;
     juce::ComboBox ampBox_, quality_, jack_, pickup_, tube_, noise_, unit_;
     SwitchBox selBox_[6];

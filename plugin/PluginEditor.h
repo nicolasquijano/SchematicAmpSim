@@ -275,6 +275,13 @@ public:
     bool libraryEntryEnabled(int entry) const;
     void chooseLibraryAmp(int entry);
     juce::String libraryMessage() const { return libraryNote_.getText(); }
+    // A My amps row loads its amp only when it is clicked or Enter is pressed on it, not when the keyboard moves the selection over it (that
+    // would fill a slot with every amp passed). For the tests: the row of a library entry (-1 if not shown), the keyboard moving there, a
+    // click on a row, Enter on the selected row.
+    int libraryRow(int entry) const;
+    void selectAmpListRow(int row) { ampList_.selectRow(row); }
+    void clickAmpListRow(int row);
+    void pressEnterOnAmpList() { returnKeyPressed(ampList_.getLastRowSelected()); }
 
 private:
     static constexpr int kLibraryRow = -1000;  // shown_: kLibraryRow - k is the k-th amp of library_
@@ -291,6 +298,9 @@ private:
     int getNumRows() override;
     void paintListBoxItem(int row, juce::Graphics&, int w, int h, bool selected) override;
     void selectedRowsChanged(int lastRow) override;
+    void listBoxItemClicked(int row, const juce::MouseEvent&) override;
+    void returnKeyPressed(int lastRowSelected) override;
+    void activateLibraryRow(int row);  // a My amps row clicked or entered: its amp into a slot
     juce::Component* refreshComponentForRow(int row, bool selected, juce::Component* existing) override;  // the star that marks a favourite
     void refreshAmpList(bool scroll = true);  // applies the search box to the list (the rows are positions in shown_)
 

@@ -483,13 +483,7 @@ void SasEditor::paintListBoxItem(int row, juce::Graphics& g, int w, int h, bool 
 void SasEditor::selectedRowsChanged(int lastRow) {
     if (lastRow < 0 || lastRow >= int(shown_.size())) return;
     const int amp = shown_[std::size_t(lastRow)];
-    if (amp <= kLibraryRow) {  // an amp of My amps: into a user slot (or the slot that holds it); the list then shows that slot
-        chooseLibraryAmp(kLibraryRow - amp);
-        juce::MessageManager::callAsync([safe = juce::Component::SafePointer<SasEditor>(this)] {
-            if (safe != nullptr) safe->refreshAmpList();
-        });
-        return;
-    }
+    if (amp <= kLibraryRow) return;  // an amp of My amps loads on a click or Enter only (activateLibraryRow), not as the selection passes
     if (amp < 0) {  // a header cannot be chosen: the list goes back to the amp in use
         juce::MessageManager::callAsync([safe = juce::Component::SafePointer<SasEditor>(this)] {
             if (safe != nullptr) safe->refreshAmpList();
@@ -509,6 +503,30 @@ void SasEditor::selectedRowsChanged(int lastRow) {
     }
     processor_.resetTubes(0);  // the new amp comes with its own tubes
     processor_.applyDefaultAmpPreset(0);
+}
+
+void SasEditor::listBoxItemClicked(int row, const juce::MouseEvent&) { activateLibraryRow(row); }
+
+void SasEditor::returnKeyPressed(int lastRowSelected) { activateLibraryRow(lastRowSelected); }
+
+void SasEditor::activateLibraryRow(int row) {
+    if (row < 0 || row >= int(shown_.size()) || shown_[std::size_t(row)] > kLibraryRow) return;
+    // An amp of My amps: into a user slot (or the slot that holds it); the list then shows that slot.
+    chooseLibraryAmp(kLibraryRow - shown_[std::size_t(row)]);
+    juce::MessageManager::callAsync([safe = juce::Component::SafePointer<SasEditor>(this)] {
+        if (safe != nullptr) safe->refreshAmpList();
+    });
+}
+
+int SasEditor::libraryRow(int entry) const {
+    for (std::size_t r = 0; r < shown_.size(); ++r)
+        if (shown_[r] == kLibraryRow - entry) return int(r);
+    return -1;
+}
+
+void SasEditor::clickAmpListRow(int row) {
+    ampList_.selectRow(row);  // as a click does: the row is selected, then the model hears of the click (listBoxItemClicked)
+    activateLibraryRow(row);
 }
 
 void SasEditor::styleCombo(juce::ComboBox& box, const char* paramId,
@@ -878,8 +896,21 @@ void SasEditor::showPresetMenu() {
     }
     menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&presets_), [this, folder, files](int choice) {
         auto load = [this](const juce::File& f) {
-            if (!processor_.loadPreset(f))
+            SasProcessor::PresetUserAmps skipped;
+            if (!processor_.loadPreset(f, &skipped)) {
                 juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon, "Schematic Amp Sim", tr("Could not read that preset."));
+                return;
+            }
+            // The preset's user amps that did not go into a slot: the player is told which, and why.
+            juce::StringArray lines;
+            if (!skipped.noSlot.empty()) {
+                juce::StringArray names;
+                for (const auto& n : skipped.noSlot) names.add(juce::String::fromUTF8(n.c_str()));
+                lines.add(tr("Not loaded from the preset (every user amp slot is in use):") + " " + names.joinIntoString(", "));
+            }
+            for (const auto& why : skipped.unreadable) lines.add(tr("Could not read from the preset:") + " " + juce::String::fromUTF8(why.c_str()));
+            if (!lines.isEmpty())
+                juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon, "Schematic Amp Sim", lines.joinIntoString("\n"));
         };
         if (choice >= 10 && choice <= 12) {
             i18n::setPreference(static_cast<i18n::Language>(choice - 10));

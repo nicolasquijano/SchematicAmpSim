@@ -56,9 +56,9 @@ int slotHolding(const SasProcessor& p, const std::string& id) {
 
 int freeSlot(const SasProcessor& p) {
     const int amp = p.selectedAmpIndex();
-    if (p.isUserAmp(amp) && !p.userRecipe(amp - p.userSlotFirst())) return amp - p.userSlotFirst();
+    if (p.isUserAmp(amp) && p.userSlotFree(amp - p.userSlotFirst())) return amp - p.userSlotFirst();
     for (int s = 0; s < SasProcessor::kUserSlots; ++s)
-        if (!p.userRecipe(s)) return s;
+        if (p.userSlotFree(s)) return s;  // an unreadable slot is not free: it keeps its saved text
     return -1;
 }
 
@@ -104,6 +104,9 @@ std::string nameForCopy(const std::vector<sas::LibraryEntry>& entries, const std
     }
 }
 
-juce::StringArray strings() { return {"My amps", "Could not load from My amps:", "Could not read from My amps:"}; }
+juce::StringArray strings() {
+    return {"My amps", "Could not load from My amps:", "Could not read from My amps:", "Not loaded from the preset (every user amp slot is in use):",
+            "Could not read from the preset:"};
+}
 
 }  // namespace UserAmpLibraryUi

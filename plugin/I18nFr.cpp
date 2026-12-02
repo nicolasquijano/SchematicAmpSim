@@ -888,6 +888,11 @@ const std::unordered_map<std::string, std::string>& frenchTable() {
     {"Could not read from My amps:", "Illisible dans Mes amplis :"},
     {"Lite and Eco play user amps in Normal.", "Lite et Eco jouent les amplis utilisateur en Normal."},
     {"The output tubes are set by the power block.", "Les lampes de puissance sont fixées par le bloc de puissance."},
+    {"Remove from project", "Retirer du projet"},
+    {"Empties this user slot: the amp and its changes leave the project. My amps is not changed.", "Vide cet emplacement : l'ampli et ses modifications quittent le projet. Mes amplis ne change pas."},
+    {"Remove this amp from the project? Its changes here are lost; My amps is not changed.", "Retirer cet ampli du projet ? Ses modifications ici sont perdues ; Mes amplis ne change pas."},
+    {"Not loaded from the preset (every user amp slot is in use):", "Non chargé depuis le preset (tous les emplacements d'amplis utilisateur sont occupés) :"},
+    {"Could not read from the preset:", "Illisible dans le preset :"},
     };
     return table;
 }

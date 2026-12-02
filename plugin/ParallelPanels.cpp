@@ -98,6 +98,7 @@ AmpPanelB::AmpPanelB(SasProcessor& p)
 
 void AmpPanelB::rebuildForAmp() {
     shownAmp_ = processor_.selectedAmpIndex(kInstance);
+    shownUserRevision_ = processor_.isUserAmp(shownAmp_) ? processor_.userAmpRevision(shownAmp_ - processor_.userSlotFirst()) : 0u;
     const auto& def = processor_.amps()[std::size_t(shownAmp_)];
     knobs_.clear();
     for (const auto& u : def.ui) {
@@ -133,7 +134,10 @@ void AmpPanelB::rebuildForAmp() {
 }
 
 void AmpPanelB::timerCallback() {
-    if (processor_.selectedAmpIndex(kInstance) != shownAmp_) rebuildForAmp();
+    // Another amp, or a new build of the user amp shown (its knobs, jacks and tubes may have changed).
+    if (processor_.selectedAmpIndex(kInstance) != shownAmp_ ||
+        (processor_.isUserAmp(shownAmp_) && processor_.userAmpRevision(shownAmp_ - processor_.userSlotFirst()) != shownUserRevision_))
+        rebuildForAmp();
     {
         const auto chosen = static_cast<sas::Quality>(juce::jlimit(0, 4, int(processor_.apvts.getRawParameterValue(pid(ids::quality, kInstance))->load() + 0.5f)));
         qualityNote_.setVisible(processor_.isUserAmp(shownAmp_) && SasProcessor::playedQuality(chosen, true) != chosen);

@@ -64,8 +64,21 @@ void UserAmps::checkFullAsync(const sas::AmpRecipe& recipe, std::function<void(U
     {
         const std::lock_guard<std::mutex> lock(checkMutex_);
         if (checkQuit_) return;
-        checks_.push_back([recipe, done = std::move(done), check = std::move(check)] {
-            UserAmpStatus st = check ? check(recipe) : validateRecipeFull(recipe);
+        checks_.push_back([this, recipe, done = std::move(done), check = std::move(check)] {
+            // The default check stops when the service is torn down (its verdict is then dropped: `done` is not called).
+            const auto quitting = [this] {
+                const std::lock_guard<std::mutex> lock(checkMutex_);
+                return checkQuit_;
+            };
+            UserAmpStatus st;
+            try {
+                st = check ? check(recipe) : validateRecipeFull(recipe, quitting);
+            } catch (const std::exception& e) {
+                st = {UserAmpStatus::State::Failed, {std::string("the check failed: ") + e.what()}};
+            } catch (...) {  // nothing may leave the checking thread (it would end the host)
+                st = {UserAmpStatus::State::Failed, {"the check failed with an unknown error"}};
+            }
+            if (quitting()) return;
             if (done) done(std::move(st));
         });
     }
@@ -314,8 +327,9 @@ UserAmpStatus UserAmps::validateFull(int slot) const {
     return validateRecipeFull(*r);
 }
 
-UserAmpStatus UserAmps::validateRecipeFull(const sas::AmpRecipe& recipe) {
-    const auto result = buildAndValidate(recipe, sas::ValidationMode::Full, [] { return false; });
+UserAmpStatus UserAmps::validateRecipeFull(const sas::AmpRecipe& recipe, const std::function<bool()>& stop) {
+    const auto result = buildAndValidate(recipe, sas::ValidationMode::Full, stop ? stop : std::function<bool()>([] { return false; }));
+    if (!result) return {UserAmpStatus::State::Failed, {"the check was stopped"}};
     if (!result || !result->ok) return {UserAmpStatus::State::Failed, result ? result->reasons : std::vector<std::string>{}};
     return {UserAmpStatus::State::Ready, {}};
 }
@@ -334,7 +348,9 @@ std::optional<UserAmps::Result> UserAmps::buildAndValidate(const sas::AmpRecipe&
         // The amp is checked as it will play: with the recipe's component edits (the chain applies them as it does a factory amp's).
         sas::Condition edits;
         edits.parts = recipe.partFactors;
-        const sas::ValidationResult v = sas::validateAmp(sas::applyCondition(def, edits), kGainKnobs, mode);
+        // `stale` also stops the validation itself (a newer recipe for the slot, or the teardown): its result would be thrown away.
+        const sas::ValidationResult v = sas::validateAmp(sas::applyCondition(def, edits), kGainKnobs, mode, stale);
+        if (v.stopped) return std::nullopt;
         if (!v.ok) {
             r.reasons = v.reasons;
             return r;
@@ -346,6 +362,9 @@ std::optional<UserAmps::Result> UserAmps::buildAndValidate(const sas::AmpRecipe&
     } catch (const std::exception& e) {
         r.ok = false;
         r.reasons = {e.what()};
+    } catch (...) {  // nothing may leave the service's thread (it would end the host)
+        r.ok = false;
+        r.reasons = {"the amp could not be built: an unknown error"};
     }
     return r;
 }

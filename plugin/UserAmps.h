@@ -2,8 +2,9 @@
 // The player's own amps in the processor's user slots (docs/superpowers/specs/2026-11-30-amp-builder-design.md, "Plugin side"): the recipe
 // each slot holds, and the background service that builds and validates it.
 //
-// A recipe set in a slot is built and validated on the service's own thread (validateAmp takes about a second and cannot be stopped). A
-// newer recipe for the same slot, or emptying the slot, supersedes a build still in flight: its result is thrown away when it finishes.
+// A recipe set in a slot is built and validated on the service's own thread (validateAmp takes about a second; it is stopped when the recipe
+// goes stale or the service is torn down). A newer recipe for the same slot, or emptying the slot, supersedes a build still in flight:
+// its result is thrown away.
 // Finished builds wait in the service until the message thread takes them (takeFinished). A project restores each slot's last passing
 // recipe with its stored measurements (restore + buildPassed), so it plays at once without a second validation.
 
@@ -36,7 +37,7 @@ public:
 
     // `onFinished` is called on the service's thread when a build finished and waits to be taken (the processor triggers its async update).
     explicit UserAmps(std::function<void()> onFinished);
-    ~UserAmps();  // waits for a build in flight (at most a few seconds)
+    ~UserAmps();  // stops a build or a check in flight (validateAmp is asked to stop) and waits for it: a fraction of a second
 
     // A small amp that passes validation: high input, one normal gain stage, Marshall stack, master volume, long-tail inverter, four EL34.
     // A new id every call.
@@ -56,10 +57,12 @@ public:
     // reasons; Empty when the slot holds none. Changes nothing in the slot.
     UserAmpStatus validateFull(int slot) const;
     // `recipe` validated on the Full grid on the calling thread: Ready, or Failed with the reasons.
-    static UserAmpStatus validateRecipeFull(const sas::AmpRecipe& recipe);
+    // `stop`: asked while it runs; when it says true the check ends at once, Failed ("the check was stopped").
+    static UserAmpStatus validateRecipeFull(const sas::AmpRecipe& recipe, const std::function<bool()>& stop = {});
     // The same, on the service's checking thread (not the build thread: the slots keep building meanwhile), for "Save to My amps": `done`
     // gets the verdict there. Checks run one after the other. `check` replaces the validation (the tests force a verdict or a slow check).
-    // The destructor waits for the check running and drops those still waiting (their `done` is never called).
+    // The destructor stops the check running (a `check` given here runs to its end) and drops those still waiting: `done` is not called.
+    // `done` gets Failed when the check throws.
     using FullCheck = std::function<UserAmpStatus(const sas::AmpRecipe&)>;
     void checkFullAsync(const sas::AmpRecipe& recipe, std::function<void(UserAmpStatus)> done, FullCheck check = {});
     // The Circuit page's drawings of the amp the slot plays (the default amp's while it has none of its own).

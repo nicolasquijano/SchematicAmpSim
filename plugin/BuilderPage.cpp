@@ -158,7 +158,9 @@ juce::StringArray BuilderPage::strings() {
                         "Replace this amp with its version in My amps (the changes made here are lost).",
                         "There is already an amp named {name} in My amps.", "Replace it with this one, or save this one as a new amp?", "Replace",
                         "Save as new", "Cancel", "Update",
-                        "The version in My amps replaces this amp in the project: the changes made here are lost."};
+                        "The version in My amps replaces this amp in the project: the changes made here are lost.", "Remove from project",
+                        "Empties this user slot: the amp and its changes leave the project. My amps is not changed.",
+                        "Remove this amp from the project? Its changes here are lost; My amps is not changed.", "Remove"};
     s.addArray(UserAmpLibraryUi::strings());  // the editor's My amps rows
     for (const char* kind : {"input", "gain", "follower", "stack", "master", "pi"})  // the power sections' labels are tube counts and names
         for (const auto* v : sas::embeddedBlocks().variants(kind)) s.addIfNotAlreadyThere(juce::String(v->label));
@@ -222,7 +224,10 @@ BuilderPage::BuilderPage(SasProcessor& processor, const AmpLookAndFeel& look) : 
     update_.setEnabled(false);
     newAmp_.setButtonText(tr("New amp"));
     newAmp_.onClick = later([](BuilderPage& p) { p.clickNewAmp(); });
-    for (auto* b : {&follower_, &remove_, &save_, &update_, &newAmp_}) addChildComponent(*b);
+    removeFromProject_.setButtonText(tr("Remove from project"));
+    removeFromProject_.setTooltip(tr("Empties this user slot: the amp and its changes leave the project. My amps is not changed."));
+    removeFromProject_.onClick = [this] { clickRemoveFromProject(); };  // asks first: the page is rebuilt only after the answer
+    for (auto* b : {&follower_, &remove_, &save_, &update_, &newAmp_, &removeFromProject_}) addChildComponent(*b);
     restyle();
     rebuild();
 }
@@ -273,6 +278,43 @@ void BuilderPage::refresh() {
     updateLibraryButtons();
     updateStatus();
     if (!recipe_) updateNewAmp();
+    updateRemoveFromProject();
+}
+
+void BuilderPage::updateRemoveFromProject() {
+    const bool show = slot_ >= 0 && (recipe_.has_value() || processor_.userSlotUnreadable(slot_));
+    removeFromProject_.setEnabled(check_ == nullptr);
+    if (show == removeFromProject_.isVisible()) return;
+    removeFromProject_.setVisible(show);
+    resized();
+}
+
+void BuilderPage::clickRemoveFromProject() {
+    if (slot_ < 0 || check_ != nullptr || processor_.userSlotFree(slot_)) return;
+    const int slot = slot_;
+    auto go = [safe = juce::Component::SafePointer<BuilderPage>(this), slot](bool yes) {
+        if (!safe || !yes || safe->slot_ != slot) return;  // no, or the page moved on while the dialog was open
+        safe->doRemoveFromProject();
+    };
+    if (removeAnswer_) {
+        go(*removeAnswer_);
+        return;
+    }
+    auto* w = new juce::AlertWindow(tr("Remove from project"), tr("Remove this amp from the project? Its changes here are lost; My amps is not changed."),
+                                    juce::MessageBoxIconType::WarningIcon, this);
+    w->addButton(tr("Remove"), 1);
+    w->addButton(tr("Cancel"), 0, juce::KeyPress(juce::KeyPress::escapeKey));
+    w->enterModalState(true, juce::ModalCallbackFunction::create([go](int r) { go(r == 1); }), true);
+}
+
+void BuilderPage::doRemoveFromProject() {
+    processor_.removeUserAmp(slot_);
+    recipe_.reset();
+    selected_ = -1;
+    localError_.clear();
+    message_.clear();
+    rebuild();
+    refresh();
 }
 
 void BuilderPage::refreshLibrary() {
@@ -285,6 +327,7 @@ void BuilderPage::updateLibraryButtons() {
     save_.setTooltip(check_ != nullptr ? tr(juce::String::fromUTF8(kChecking)) : tr("Checks the amp on the full grid of knob settings, then saves it to My amps."));
     const bool inLibrary = has && library_ != nullptr && library_->has(recipe_->id);
     update_.setEnabled(inLibrary && check_ == nullptr);
+    removeFromProject_.setEnabled(check_ == nullptr);
     update_.setTooltip(!has ? juce::String()
                             : inLibrary ? tr("Replace this amp with its version in My amps (the changes made here are lost).") : tr("This amp is not in My amps."));
 }
@@ -614,9 +657,10 @@ void BuilderPage::selectSlotInLaneA(int slot) {
 }
 
 int BuilderPage::newAmpSlot() const {
-    if (slot_ >= 0 && !processor_.userRecipe(slot_)) return slot_;  // the selected slot is empty: the amp goes there
+    // A slot the project could not read is not empty: it keeps its saved text until the player removes it.
+    if (slot_ >= 0 && processor_.userSlotFree(slot_)) return slot_;  // the selected slot is empty: the amp goes there
     for (int s = 0; s < SasProcessor::kUserSlots; ++s)
-        if (!processor_.userRecipe(s)) return s;
+        if (processor_.userSlotFree(s)) return s;
     return -1;  // every slot holds an amp: a new one would overwrite the player's, so there is none
 }
 
@@ -709,6 +753,8 @@ void BuilderPage::rebuild() {
     for (auto& s : swatches_) s->setVisible(has);
     emptyNote_.setVisible(!has);
     newAmp_.setVisible(!has);
+    removeFromProject_.setVisible(slot_ >= 0 && (has || processor_.userSlotUnreadable(slot_)));
+    removeFromProject_.setEnabled(check_ == nullptr);
 
     cards_.clear();
     plus_.clear();
@@ -768,10 +814,13 @@ void BuilderPage::resized() {
     arrows_.clear();
     auto area = getLocalBounds().reduced(16, 12);
     if (!recipe_) {
-        auto mid = area.withSizeKeepingCentre(std::min(area.getWidth(), 640), 90);
+        auto mid = area.withSizeKeepingCentre(std::min(area.getWidth(), 640), 130);
         emptyNote_.setBounds(mid.removeFromTop(40));
         mid.removeFromTop(10);
-        newAmp_.setBounds(mid.withSizeKeepingCentre(std::max(140, newAmp_.getBestWidthForHeight(30) + 20), 30));
+        newAmp_.setBounds(mid.removeFromTop(30).withSizeKeepingCentre(std::max(140, newAmp_.getBestWidthForHeight(30) + 20), 30));
+        mid.removeFromTop(10);
+        // A slot the project could not read: it can only be removed.
+        removeFromProject_.setBounds(mid.removeFromTop(30).withSizeKeepingCentre(std::max(140, removeFromProject_.getBestWidthForHeight(30) + 20), 30));
         return;
     }
     // The name and the colours.
@@ -790,6 +839,11 @@ void BuilderPage::resized() {
 
     // The buttons and the status line at the bottom.
     auto foot = area.removeFromBottom(30);
+    if (removeFromProject_.isVisible()) {  // on the left, away from the library buttons
+        const int w = removeFromProject_.getBestWidthForHeight(28) + 18;
+        removeFromProject_.setBounds(foot.removeFromLeft(w).withSizeKeepingCentre(w, 28));
+        foot.removeFromLeft(12);
+    }
     for (auto* b : {&update_, &save_}) {
         b->setBounds(foot.removeFromRight(b->getBestWidthForHeight(28) + 18).withSizeKeepingCentre(b->getBestWidthForHeight(28) + 18, 28));
         foot.removeFromRight(8);

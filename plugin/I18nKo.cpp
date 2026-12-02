@@ -888,6 +888,11 @@ const std::unordered_map<std::string, std::string>& koreanTable() {
     {"Could not read from My amps:", "내 앰프에서 읽지 못한 파일:"},
     {"Lite and Eco play user amps in Normal.", "Lite와 Eco에서는 사용자 앰프가 Normal로 재생됩니다."},
     {"The output tubes are set by the power block.", "출력관은 파워 블록이 정합니다."},
+    {"Remove from project", "프로젝트에서 제거"},
+    {"Empties this user slot: the amp and its changes leave the project. My amps is not changed.", "이 슬롯을 비웁니다. 앰프와 그 변경 사항이 프로젝트에서 빠집니다. 내 앰프는 바뀌지 않습니다."},
+    {"Remove this amp from the project? Its changes here are lost; My amps is not changed.", "이 앰프를 프로젝트에서 제거할까요? 여기서 한 변경 사항은 사라집니다. 내 앰프는 바뀌지 않습니다."},
+    {"Not loaded from the preset (every user amp slot is in use):", "프리셋에서 불러오지 못했습니다 (사용자 앰프 슬롯이 모두 사용 중):"},
+    {"Could not read from the preset:", "프리셋에서 읽지 못한 항목:"},
     };
     return table;
 }

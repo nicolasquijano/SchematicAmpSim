@@ -80,6 +80,11 @@ public:
     void clickUpdate();
     bool updateEnabled() const { return update_.isEnabled(); }
     juce::String updateTooltip() { return update_.getTooltip(); }
+    // "Remove from project": after the player confirms, the slot is emptied (its recipe and edits leave the project; a My amps file is not
+    // touched) and the page shows "New amp" for it. Shown for a slot that holds an amp, or one the project could not read.
+    void clickRemoveFromProject();
+    bool removeFromProjectVisible() const { return removeFromProject_.isVisible(); }
+    bool removeFromProjectEnabled() const { return removeFromProject_.isEnabled(); }
     juce::String statusTooltip() { return status_.getTooltip(); }
     // The library the page checks "Update from library" against: the editor's view, shared (the page never reads the folder itself).
     void setLibrary(const UserAmpLibraryUi::LibraryView* view) {
@@ -94,6 +99,7 @@ public:
     enum class NameClash { Replace, SaveAsNew, Cancel };
     void setNameClashAnswer(std::optional<NameClash> a) { nameClashAnswer_ = a; }
     void setUpdateConfirmAnswer(std::optional<bool> a) { updateAnswer_ = a; }
+    void setRemoveConfirmAnswer(std::optional<bool> a) { removeAnswer_ = a; }
     void setFullCheck(std::function<UserAmpStatus(const sas::AmpRecipe&)> check) { fullCheck_ = std::move(check); }
 
 private:
@@ -132,7 +138,9 @@ private:
     std::shared_ptr<SaveCheck> check_;  // the Full check of "Save to My amps" running; null when none
     const UserAmpLibraryUi::LibraryView* library_ = nullptr;  // the editor's; null: nothing is in the library
     std::optional<NameClash> nameClashAnswer_;
-    std::optional<bool> updateAnswer_;
+    std::optional<bool> updateAnswer_, removeAnswer_;
+    void doRemoveFromProject();
+    void updateRemoveFromProject();  // shown for a slot that holds an amp (or unreadable text); off while a save check runs
     std::function<UserAmpStatus(const sas::AmpRecipe&)> fullCheck_;
 
     juce::Label nameCaption_, colourCaption_, panelCaption_, status_, emptyNote_;
@@ -140,7 +148,7 @@ private:
     std::vector<std::unique_ptr<Swatch>> swatches_;
     std::vector<std::unique_ptr<Card>> cards_;
     std::vector<std::unique_ptr<juce::TextButton>> plus_;  // one per card; shown after a gain card while there are fewer than five
-    juce::TextButton follower_, remove_, save_, update_, newAmp_;
+    juce::TextButton follower_, remove_, save_, update_, newAmp_, removeFromProject_;
     std::vector<std::unique_ptr<juce::TextButton>> chips_;
     std::vector<std::string> chipIds_;
     std::vector<juce::Rectangle<float>> arrows_;  // where resized() put the arrows between the cards
