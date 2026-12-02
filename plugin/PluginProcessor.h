@@ -465,6 +465,8 @@ public:
     UserAmpStatus userAmpStatus(int slot) const { return userAmps_->status(slot); }
     // The Circuit page's drawings of the amp the slot plays.
     sas::AmpDrawings userAmpDrawings(int slot) const { return userAmps_->drawings(slot); }
+    // Counts the amps put into the slot's entry of amps() (message thread): the editor shows the slot's amp again when it changes.
+    unsigned userAmpRevision(int slot) const { return slot >= 0 && slot < kUserSlots ? userRevision_[std::size_t(slot)] : 0u; }
     // Puts the amps whose build finished into their slots (status Ready or Failed), and brings amps() up to date with what the slots play. The
     // async update does it as soon as a build finishes; a test, which has no message loop, calls it itself. Opening a project does not need
     // it: setStateInformation installs each slot's last passing amp before it returns.
@@ -596,6 +598,7 @@ private:
     // thread writes it (syncUserAmpsForEditor), from userPlay_, right away when the install ran there, else on the next async update.
     std::array<sas::AmpDef, UserAmps::kSlots> userPlay_;
     std::atomic<unsigned> editorStale_{0};  // a bit per slot whose defs_ copy is behind userPlay_
+    std::array<unsigned, UserAmps::kSlots> userRevision_{};  // bumped (message thread) each time a slot's defs_ copy is replaced
     void syncUserAmpsForEditor();
     mutable juce::CriticalSection defsLock_;
     int factoryAmps_ = 0;

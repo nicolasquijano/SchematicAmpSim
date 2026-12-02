@@ -404,6 +404,7 @@ void SasProcessor::syncUserAmpsForEditor() {
         if (stale & (1u << unsigned(s))) {
             const juce::ScopedLock lock(defsLock_);
             defs_[std::size_t(userSlotFirst() + s)] = userPlay_[std::size_t(s)];
+            ++userRevision_[std::size_t(s)];
         }
 }
 

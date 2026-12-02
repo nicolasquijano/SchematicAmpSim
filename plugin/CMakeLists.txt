@@ -53,6 +53,8 @@ target_sources(SchematicAmpSim PRIVATE
   AmpFace.h
   PluginEditor.cpp
   CircuitPage.cpp
+  BuilderPage.cpp
+  BuilderPage.h
   EditorWidgets.cpp
   EqCurve.cpp
   PluginEditor.h

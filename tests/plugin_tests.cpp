@@ -16,6 +16,7 @@
 #include "FxPresets.h"
 #include "I18n.h"
 #include "CircuitPage.h"
+#include "BuilderPage.h"
 #include "sas/embedded_amps.h"
 #include "UiSettings.h"
 #include "ModuleUnit.h"
@@ -2353,7 +2354,7 @@ TEST_CASE("the editor has the Rack and Tuner pages, and the amp's condition live
     auto* ed = dynamic_cast<SasEditor*>(base.get());
     REQUIRE(ed != nullptr);
     base->setSize(1100, 700);
-    CHECK(ed->pageNames() == juce::StringArray{"Rack", "Tuner", "Circuit"});
+    CHECK(ed->pageNames() == juce::StringArray{"Rack", "Tuner", "Circuit", "Builder"});
     for (const char* id : {"cond_tube", "cond_bias", "cond_sag", "cond_wear", "cond_unit", "cond_noise"}) {
         auto* c = findById(*base, id);
         REQUIRE(c != nullptr);
@@ -3250,8 +3251,8 @@ TEST_CASE("the editor is built in Spanish and in English with the same structure
         base->setSize(1100, 700);
         pages[k++] = ed->pageNames();
     }
-    CHECK(pages[0] == juce::StringArray{"Rack", "Tuner", "Circuit"});
-    CHECK(pages[1] == juce::StringArray{"Rack", "Afinador", "Circuito"});
+    CHECK(pages[0] == juce::StringArray{"Rack", "Tuner", "Circuit", "Builder"});
+    CHECK(pages[1] == juce::StringArray{"Rack", "Afinador", "Circuito", "Constructor"});
     i18n::useForSession(before);
 }
 
@@ -5294,4 +5295,285 @@ TEST_CASE("the circuit page shows a user amp's edit as checked while it is valid
     CHECK(p.partFactor(amp, "G1_RK") > 1.0);
     CHECK(p.partFactor(amp, kBreakingPart) == kBreakingFactor);
     CHECK(waitForUserAmp(p, 4, 120) == UserState::Failed);  // the refused part is still there
+}
+
+// ------------------------------------------------------------------ the Builder page
+
+namespace {
+
+int gainCount(const sas::AmpRecipe& r) {
+    return int(std::count_if(r.blocks.begin(), r.blocks.end(), [](const sas::BlockInstance& b) { return b.kind == "gain"; }));
+}
+
+int blockIndex(const sas::AmpRecipe& r, const std::string& instance) {
+    for (std::size_t i = 0; i < r.blocks.size(); ++i)
+        if (r.blocks[i].instance == instance) return int(i);
+    return -1;
+}
+
+// An editor whose Builder page shows user slot `slot`, which holds `recipe` (set, not waited for) and is selected in lane A.
+struct BuilderRig {
+    SasProcessor p;
+    std::unique_ptr<juce::AudioProcessorEditor> ed;
+    SasEditor* se = nullptr;
+    BuilderRig() {
+        p.prepareToPlay(48000.0, 512);
+        ed.reset(p.createEditor());
+        se = dynamic_cast<SasEditor*>(ed.get());
+        ed->setSize(1000, 560);
+    }
+    void show(int slot, const sas::AmpRecipe& recipe) {
+        p.setUserRecipe(slot, recipe);
+        setParam(p, ids::amp, float(p.userSlotFirst() + slot));
+        se->selectPage(3);
+        se->builderPage().setSlot(slot);
+        se->builderPage().refresh();
+    }
+};
+
+}  // namespace
+
+TEST_CASE("the Builder page builds a recipe card by card", "[ui]") {
+    JuceInit init;
+    BuilderRig rig;
+    REQUIRE(rig.se != nullptr);
+    rig.show(2, twoStageUserRecipe("Cards"));
+    auto& page = rig.se->builderPage();
+    REQUIRE(page.cardCount() == 7);  // input, two gain stages, stack, master, inverter, power
+    // A variant swapped: the block keeps its instance and its place.
+    page.clickCard(1);
+    CHECK(page.selectedCard() == 1);
+    CHECK(page.variantCount() == int(sas::embeddedBlocks().variants("gain").size()));
+    page.clickVariant("hot");
+    auto r = *rig.p.userRecipe(2);
+    CHECK(r.blocks[1].instance == "G1");
+    CHECK(r.blocks[1].variant == "hot");
+    CHECK(page.cardVariant(1) == tr("Hot gain stage"));
+    // A gain stage added after the second one (card 2): a normal stage at index 3 with a fresh instance id.
+    CHECK(page.addVisible(2));
+    page.clickAdd(2);
+    r = *rig.p.userRecipe(2);
+    REQUIRE(r.blocks.size() == 8);
+    CHECK(r.blocks[3].kind == "gain");
+    CHECK(r.blocks[3].variant == "normal");
+    CHECK(r.blocks[3].instance == "G3");
+    CHECK(r.nextInstance == 4);
+    CHECK(r.blocks[4].kind == "stack");
+    // An edit of the new stage, then the stage removed: it goes with its edits, the others stay.
+    rig.p.setPartFactor(rig.p.userSlotFirst() + 2, "G3_RK", 0.5);
+    rig.p.setPartFactor(rig.p.userSlotFirst() + 2, "G2_RK", 1.5);
+    page.refresh();
+    CHECK(page.removeVisible(3));
+    page.clickRemove(3);
+    r = *rig.p.userRecipe(2);
+    CHECK(blockIndex(r, "G3") == -1);
+    CHECK(r.partFactors.count("G3_RK") == 0);
+    CHECK(r.partFactors.at("G2_RK") == 1.5);
+    CHECK(gainCount(r) == 2);
+    // The first gain stage cannot be removed.
+    CHECK_FALSE(page.removeVisible(1));
+    page.clickRemove(1);
+    CHECK(gainCount(*rig.p.userRecipe(2)) == 2);
+    // Up to five stages; the "+" is hidden at five.
+    page.clickAdd(2);
+    page.clickAdd(2);
+    page.clickAdd(2);
+    r = *rig.p.userRecipe(2);
+    REQUIRE(gainCount(r) == 5);
+    CHECK(r.nextInstance == 7);  // G4, G5, G6: an instance id is never reused
+    for (int i = 0; i < page.cardCount(); ++i) CHECK_FALSE(page.addVisible(i));
+    CHECK(page.statusText() == tr(juce::String::fromUTF8("Building\xe2\x80\xa6")));
+    // A sixth one (the test hook goes past the hidden "+"): the builder refuses it, the page says why and the slot does not change.
+    page.clickAdd(1);
+    const auto after = *rig.p.userRecipe(2);
+    CHECK(after.blocks.size() == r.blocks.size());
+    CHECK(gainCount(after) == 5);
+    CHECK(page.statusText().startsWith(tr("Not built:")));
+    CHECK(page.statusText().length() > tr("Not built:").length() + 5);
+    // A cathode follower before the stack, and away again.
+    CHECK(page.followerAddVisible());
+    page.clickFollower();
+    r = *rig.p.userRecipe(2);
+    int stack = -1;
+    for (std::size_t i = 0; i < r.blocks.size(); ++i)
+        if (r.blocks[i].kind == "stack") stack = int(i);
+    REQUIRE(stack > 0);
+    CHECK(r.blocks[std::size_t(stack - 1)].kind == "follower");
+    CHECK_FALSE(page.followerAddVisible());
+    CHECK(page.removeVisible(stack - 1));
+    page.clickRemove(stack - 1);
+    for (const auto& b : rig.p.userRecipe(2)->blocks) CHECK(b.kind != "follower");
+}
+
+TEST_CASE("a variant swap on the Builder page keeps the edits of the parts the new variant has and drops the others", "[ui]") {
+    JuceInit init;
+    BuilderRig rig;
+    sas::AmpRecipe recipe = twoStageUserRecipe("Swap");
+    // The normal stage has RS, RK and the tube V; the clipping-diode stage has RK and V but no RS.
+    recipe.partFactors = {{"G1_RK", 0.5}, {"G1_RS", 2.0}, {"T:G1_V", 3.0}, {"G2_RK", 0.8}};
+    rig.show(1, recipe);
+    auto& page = rig.se->builderPage();
+    page.clickCard(1);
+    page.clickVariant("diodes");
+    const auto r = *rig.p.userRecipe(1);
+    CHECK(r.blocks[1].instance == "G1");
+    CHECK(r.blocks[1].variant == "diodes");
+    CHECK(r.partFactors.count("G1_RK") == 1);
+    CHECK(r.partFactors.count("T:G1_V") == 1);
+    CHECK(r.partFactors.count("G1_RS") == 0);
+    CHECK(r.partFactors.at("G2_RK") == 0.8);
+    CHECK(r.partFactors.size() == 3);
+}
+
+TEST_CASE("the Builder page creates a new amp in the first empty slot", "[ui]") {
+    JuceInit init;
+    const auto before = i18n::active();
+    i18n::useForSession(i18n::Language::English);
+    BuilderRig rig;
+    rig.p.setUserRecipe(0, twoStageUserRecipe("Taken 1"));
+    rig.p.setUserRecipe(1, twoStageUserRecipe("Taken 2"));
+    rig.se->selectPage(3);
+    auto& page = rig.se->builderPage();
+    page.setSlot(-1);
+    page.refresh();
+    CHECK(page.newAmpVisible());
+    CHECK(page.cardCount() == 0);
+    page.clickNewAmp();
+    const auto r = rig.p.userRecipe(2);
+    REQUIRE(r.has_value());
+    CHECK(r->name == "My amp");
+    CHECK_FALSE(r->id.empty());
+    CHECK(r->colour == BuilderPage::colours()[0].toStdString());
+    const std::vector<std::pair<std::string, std::string>> expected{{"input", "high"}, {"gain", "normal"}, {"stack", "marshall"},
+                                                                    {"master", "volume"}, {"pi", "longtail"}, {"power", "el34x4"}};
+    REQUIRE(r->blocks.size() == expected.size());
+    for (std::size_t i = 0; i < expected.size(); ++i) {
+        CHECK(r->blocks[i].kind == expected[i].first);
+        CHECK(r->blocks[i].variant == expected[i].second);
+    }
+    CHECK(rig.p.selectedAmpIndex() == rig.p.userSlotFirst() + 2);
+    CHECK(page.slot() == 2);
+    CHECK(page.cardCount() == 6);
+    CHECK_FALSE(page.newAmpVisible());
+    // The name and the colour go through the recipe; an empty name falls back to "My amp".
+    page.setName(juce::String::fromUTF8("Caf\xc3\xa9 amp"));
+    CHECK(rig.p.userRecipe(2)->name == "Caf\xc3\xa9 amp");
+    page.setName("  ");
+    CHECK(rig.p.userRecipe(2)->name == "My amp");
+    page.clickColour(3);
+    CHECK(rig.p.userRecipe(2)->colour == BuilderPage::colours()[3].toStdString());
+    // Every slot taken: the new amp goes to slot 1.
+    for (int s = 3; s < SasProcessor::kUserSlots; ++s) rig.p.setUserRecipe(s, twoStageUserRecipe("Full"));
+    page.setSlot(-1);
+    page.clickNewAmp();
+    CHECK(rig.p.userRecipe(0)->name == "My amp");
+    CHECK(page.slot() == 0);
+    i18n::useForSession(before);
+}
+
+TEST_CASE("every Builder string has a translation in every language", "[i18n]") {
+    JuceInit init;
+    const auto before = i18n::active();
+    const auto keys = BuilderPage::strings();
+    CHECK(keys.size() > 30);
+    // Every label of the catalogue is among them, but the power sections' (tube counts and tube names: proper names).
+    for (const char* kind : {"input", "gain", "follower", "stack", "master", "pi", "power"})
+        for (const auto* v : sas::embeddedBlocks().variants(kind)) {
+            INFO(v->label);
+            CHECK((keys.contains(juce::String(v->label)) || std::string(kind) == "power"));
+        }
+    for (auto lang : {i18n::Language::Spanish, i18n::Language::Portuguese, i18n::Language::Italian, i18n::Language::Chinese, i18n::Language::French,
+                      i18n::Language::German, i18n::Language::Japanese, i18n::Language::Russian, i18n::Language::Korean}) {
+        i18n::useForSession(lang);
+        for (const auto& k : keys) {
+            INFO("language " << int(lang) << ": " << k);
+            CHECK(tr(k) != k);
+            CHECK(tr(k).isNotEmpty());
+        }
+    }
+    i18n::useForSession(before);
+}
+
+// Not a test: the Builder page of a three-stage amp, a five-stage amp and a refused one, in English and in German (long words), into the
+// folder named by SAS_SCREENSHOT_DIR.
+TEST_CASE("the Builder page can be rendered to a picture", "[.screenshots]") {
+    JuceInit init;
+    const char* dir = std::getenv("SAS_SCREENSHOT_DIR");
+    if (!dir) { SKIP("SAS_SCREENSHOT_DIR is not set"); }
+    juce::File(dir).createDirectory();
+    const auto before = i18n::active();
+    auto save = [&](juce::Component& c, const juce::String& name) {
+        const auto img = c.createComponentSnapshot(c.getLocalBounds(), true, 1.0f);
+        juce::FileOutputStream out(juce::File(dir).getChildFile(name));
+        REQUIRE(out.openedOk());
+        out.setPosition(0);
+        out.truncate();
+        juce::PNGImageFormat().writeImageToStream(img, out);
+    };
+    for (auto lang : {i18n::Language::English, i18n::Language::German, i18n::Language::Japanese}) {
+        i18n::useForSession(lang);
+        const juce::String suffix = lang == i18n::Language::English ? "en" : lang == i18n::Language::German ? "de" : "ja";
+        {  // three stages, waited until Ready, the second stage selected
+            BuilderRig rig;
+            sas::AmpRecipe r = twoStageUserRecipe("Three of them");
+            r.blocks.insert(r.blocks.begin() + 3, {"G3", "gain", "hot", 1});
+            r.nextInstance = 4;
+            rig.show(0, r);
+            waitForUserAmp(rig.p, 0, 120);
+            rig.se->refreshUserAmp();
+            rig.se->builderPage().refresh();
+            rig.se->builderPage().clickCard(2);
+            save(*rig.ed, "builder_3_" + suffix + ".png");
+        }
+        {  // five stages and a follower, waited until it is done, the power section selected
+            BuilderRig rig;
+            sas::AmpRecipe r = twoStageUserRecipe("Five of them");
+            r.blocks.insert(r.blocks.begin() + 3, {{"G3", "gain", "normal", 1}, {"G4", "gain", "normal", 1}, {"G5", "gain", "normal", 1}, {"F6", "follower", "cf", 1}});
+            r.blocks[std::size_t(r.blocks.size()) - 4].variant = "fender";  // the stack (Task 10: five stages pass with it)
+            r.nextInstance = 7;
+            rig.show(1, r);
+            waitForUserAmp(rig.p, 1, 120);
+            rig.se->refreshUserAmp();
+            rig.se->builderPage().refresh();
+            rig.se->builderPage().clickCard(int(r.blocks.size()) - 1);
+            save(*rig.ed, "builder_5_" + suffix + ".png");
+        }
+        {  // refused: the breaking edit of the five-stage amp tests
+            BuilderRig rig;
+            sas::AmpRecipe r = twoStageUserRecipe("Refused one");
+            r.partFactors[kBreakingPart] = kBreakingFactor;
+            rig.show(2, r);
+            waitForUserAmp(rig.p, 2, 120);
+            rig.se->refreshUserAmp();
+            rig.se->builderPage().refresh();
+            rig.se->builderPage().clickCard(2);
+            save(*rig.ed, "builder_failed_" + suffix + ".png");
+        }
+        {  // no user amp selected
+            BuilderRig rig;
+            rig.se->selectPage(3);
+            rig.se->builderPage().setSlot(-1);
+            rig.se->builderPage().refresh();
+            save(*rig.ed, "builder_empty_" + suffix + ".png");
+        }
+    }
+    i18n::useForSession(before);
+}
+
+TEST_CASE("after a Builder change the editor shows the new amp and the Circuit page its drawing", "[ui]") {
+    JuceInit init;
+    BuilderRig rig;
+    rig.show(3, twoStageUserRecipe("Redrawn"));
+    REQUIRE(waitForUserAmp(rig.p, 3, 120) == UserState::Ready);
+    rig.se->refreshUserAmp();
+    const int before = rig.se->circuitPage().stageCount();
+    const int wires = rig.se->circuitPage().wireCount();
+    auto& page = rig.se->builderPage();
+    page.refresh();
+    CHECK(page.statusText() == tr("Ready: stable, level matched"));
+    page.clickAdd(2);
+    REQUIRE(waitForUserAmp(rig.p, 3, 120) == UserState::Ready);
+    rig.se->refreshUserAmp();
+    CHECK(rig.se->circuitPage().stageCount() == before + 1);  // the third stage's meter
+    CHECK(rig.se->circuitPage().wireCount() > wires);
 }

@@ -190,6 +190,7 @@ private:
 
 class RackPage;
 class CircuitPage;
+class BuilderPage;
 class AmpPanelB;
 class CabinetPanelB;
 
@@ -232,8 +233,13 @@ public:
     void updateImpulseStatus();  // the impulse names and response curves of the cabinet unit (the timer calls it)
     void showModule(sas::SlotRef slot);  // opens a module of the rack page
     CircuitPage& circuitPage() { return *circuitPage_; }  // for the tests
+    BuilderPage& builderPage() { return *builderPage_; }  // for the tests
     void selectPage(int page) { setPage(page); }
-    juce::StringArray pageNames() const { return {rackTab_.getButtonText(), tunerTab_.getButtonText(), circuitTab_.getButtonText()}; }
+    juce::StringArray pageNames() const { return {rackTab_.getButtonText(), tunerTab_.getButtonText(), circuitTab_.getButtonText(), builderTab_.getButtonText()}; }
+    // The timer's 4 Hz part (public for the tests): shows the amp lane A selects, and shows a user amp again when the processor installed a
+    // new build of it (its knobs, theme and Circuit drawing); gives the Builder page the user slot selected in lane A (none for a factory amp).
+    void refreshUserAmp();
+    void refreshBuilder();
     // The input and output meters in the header (always there, whatever the page).
     float headerInputDb() const { return headIn_.levelDb(); }
     float headerOutputDb() const { return headOut_.levelDb(); }
@@ -262,7 +268,7 @@ private:
     void showAmp(int index);  // rebuilds the amp-specific knobs, jack list and title
     void styleCombo(juce::ComboBox&, const char* paramId, std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment>&);
     void styleCaption(juce::Label&, const juce::String&);
-    void setPage(int page);  // 0 = rack, 1 = tuner, 2 = circuit
+    void setPage(int page);  // 0 = rack, 1 = tuner, 2 = circuit, 3 = builder
     void drawLogo(juce::Graphics&, juce::Rectangle<float>) const;
     void applyTheme(const sas::AmpDef&);  // colours of the shown amp
     // The amp unit and the cabinet unit of the rack page: their controls live in two panels the editor owns.
@@ -337,7 +343,7 @@ private:
     juce::ToggleButton tunerOn_{"Tuner on"}, tunerMute_{"Mute output"};
     juce::ToggleButton vibrato_{"Vibrato"};  // shown only for amps that have an optical tremolo
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> alignAtt_, speakerIntenseAtt_, tunerOnAtt_, tunerMuteAtt_, vibratoAtt_;
-    juce::TextButton rackTab_{"Rack"}, tunerTab_{"Tuner"}, circuitTab_{"Circuit"};
+    juce::TextButton rackTab_{"Rack"}, tunerTab_{"Tuner"}, circuitTab_{"Circuit"}, builderTab_{"Builder"};
     juce::TextButton loadA_{"Load..."}, clearA_{"Clear"}, loadB_{"Load..."}, clearB_{"Clear"};
     IrCurve curveA_, curveB_;
     juce::TextButton namLoad_{"Load model..."}, namClear_{"Clear"};  // the NAM Loader amp's model
@@ -349,6 +355,8 @@ private:
     std::unique_ptr<CabinetPanelB> cabPanelB_;
     juce::Rectangle<int> cpuBounds_, titleBounds_;  // the amp's name: what is left of the header to the left of the level meters
     std::unique_ptr<CircuitPage> circuitPage_;
+    std::unique_ptr<BuilderPage> builderPage_;
+    unsigned shownUserRevision_ = 0;  // processor_.userAmpRevision() of the user amp shown, when it was shown
     std::unique_ptr<RackPage> rackPage_;  // declared last: it goes first, and lets go of the panels
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(SasEditor)

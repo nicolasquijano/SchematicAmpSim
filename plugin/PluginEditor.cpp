@@ -1,6 +1,7 @@
 #include "I18n.h"
 #include "PluginEditor.h"
 #include "CircuitPage.h"
+#include "BuilderPage.h"
 #include "UiSettings.h"
 #include "IconData.h"
 #include "TubeData.h"
@@ -139,7 +140,7 @@ SasEditor::SasEditor(SasProcessor& p)
     blendNote_.setText("A  <  >  B", juce::dontSendNotification);
     addAndMakeVisible(blendNote_);
     cabNote_.setFont(AmpLookAndFeel::font(10.5f));
-    for (juce::Button* b : std::initializer_list<juce::Button*>{&presets_, &alignOn_, &multiAlign_, &speakerIntense_, &tunerOn_, &tunerMute_, &vibrato_, &rackTab_, &tunerTab_, &circuitTab_, &loadA_, &clearA_, &loadB_, &clearB_,
+    for (juce::Button* b : std::initializer_list<juce::Button*>{&presets_, &alignOn_, &multiAlign_, &speakerIntense_, &tunerOn_, &tunerMute_, &vibrato_, &rackTab_, &tunerTab_, &circuitTab_, &builderTab_, &loadA_, &clearA_, &loadB_, &clearB_,
                                                            &namLoad_, &namClear_, &namCabLoad_, &namCabClear_})
         b->setButtonText(tr(b->getButtonText()));  // the texts these were built with are English
     cabNote_.setText(tr("IR plays the impulses above, mixed by the blend. Filter is a simple cabinet curve; Off is the raw amp."), juce::dontSendNotification);
@@ -231,7 +232,9 @@ SasEditor::SasEditor(SasProcessor& p)
     addAndMakeVisible(*rackPage_);
     circuitPage_ = std::make_unique<CircuitPage>(p, look_);
     addChildComponent(*circuitPage_);
-    for (auto* t : {&rackTab_, &tunerTab_, &circuitTab_}) {
+    builderPage_ = std::make_unique<BuilderPage>(p, look_);
+    addChildComponent(*builderPage_);
+    for (auto* t : {&rackTab_, &tunerTab_, &circuitTab_, &builderTab_}) {
         t->setClickingTogglesState(true);
         t->setRadioGroupId(7);
         addAndMakeVisible(*t);
@@ -240,6 +243,7 @@ SasEditor::SasEditor(SasProcessor& p)
     rackTab_.onClick = [this] { setPage(0); };
     tunerTab_.onClick = [this] { setPage(1); };
     circuitTab_.onClick = [this] { setPage(2); };
+    builderTab_.onClick = [this] { setPage(3); };
 
     showAmp(processor_.selectedAmpIndex());
     setResizable(true, true);
@@ -444,14 +448,34 @@ void SasEditor::applyTheme(const sas::AmpDef& def) {
 
 void SasEditor::setPage(int page) {
     page_ = page;
-    for (int i = 0; i < 3; ++i) (i == 0 ? rackTab_ : i == 1 ? tunerTab_ : circuitTab_).setToggleState(i == page, juce::dontSendNotification);
+    juce::TextButton* tabs[] = {&rackTab_, &tunerTab_, &circuitTab_, &builderTab_};
+    for (int i = 0; i < 4; ++i) tabs[i]->setToggleState(i == page, juce::dontSendNotification);
+    if (page == 3) refreshBuilder();
     resized();
+}
+
+void SasEditor::refreshUserAmp() {
+    if (processor_.selectedAmpIndex() != shownAmp_) {
+        showAmp(processor_.selectedAmpIndex());
+        return;
+    }
+    if (!processor_.isUserAmp(shownAmp_)) return;
+    // A new build of the user amp shown was installed (a change on the Builder page, a part edit, a project): its knobs, its theme and the
+    // Circuit page's drawing come from the new amp.
+    if (processor_.userAmpRevision(shownAmp_ - processor_.userSlotFirst()) != shownUserRevision_) showAmp(shownAmp_);
+}
+
+void SasEditor::refreshBuilder() {
+    const int amp = processor_.selectedAmpIndex();
+    builderPage_->setSlot(processor_.isUserAmp(amp) ? amp - processor_.userSlotFirst() : -1);
+    builderPage_->refresh();
 }
 
 void SasEditor::showAmp(int index) {
     const auto& defs = processor_.amps();
     if (index < 0 || index >= int(defs.size())) return;
     shownAmp_ = index;
+    if (processor_.isUserAmp(index)) shownUserRevision_ = processor_.userAmpRevision(index - processor_.userSlotFirst());
     const auto& def = defs[std::size_t(index)];
     title_ = juce::String(def.name);
     circuitPage_->setAmp(def);
@@ -596,8 +620,9 @@ void SasEditor::timerCallback() {
     if (++tunerTicks_ % 2 == 0) updateTuner();
     if (page_ == 2) circuitPage_->tick();
     if (tick_++ % 8 != 0) return;  // the rest at about 4 Hz
-    // Follows the amp parameter when the host or a restored state changes it.
-    if (processor_.selectedAmpIndex() != shownAmp_) showAmp(processor_.selectedAmpIndex());
+    // Follows the amp parameter when the host or a restored state changes it, and the new builds of a user amp.
+    refreshUserAmp();
+    if (page_ == 3) refreshBuilder();
     updateCabMode();
     if (face_) face_->repaint();  // the jacks follow the parameter
     refreshNam();
@@ -922,6 +947,8 @@ void SasEditor::resized() {
     {
         auto head = area.removeFromTop(70);  // tall enough for the level knobs
         // The tabs are as wide as their texts need in the language in use ("Stimmgerät", "Accordeur"), at least what they always were.
+        builderTab_.setBounds(head.removeFromRight(std::max(58, builderTab_.getBestWidthForHeight(28))).withTrimmedTop(6).withHeight(28));
+        head.removeFromRight(4);
         circuitTab_.setBounds(head.removeFromRight(std::max(58, circuitTab_.getBestWidthForHeight(28))).withTrimmedTop(6).withHeight(28));
         head.removeFromRight(4);
         tunerTab_.setBounds(head.removeFromRight(std::max(58, tunerTab_.getBestWidthForHeight(28))).withTrimmedTop(6).withHeight(28));
@@ -964,6 +991,8 @@ void SasEditor::resized() {
     if (page_ == 0) rackPage_->setBounds(area);
     circuitPage_->setVisible(page_ == 2);
     if (page_ == 2) circuitPage_->setBounds(area);
+    builderPage_->setVisible(page_ == 3);
+    if (page_ == 3) builderPage_->setBounds(area);
     for (auto* c : std::initializer_list<juce::Component*>{&tunerDisplay_, &tunerOn_, &tunerMute_, &tunerRef_, &tunerSens_, &tunerTuning_, &tunerTuningCaption_}) c->setVisible(page_ == 1);
     if (page_ == 1) {
         // Tuner page: the display fills the page, the switches and the reference pitch sit in a column on the right.
