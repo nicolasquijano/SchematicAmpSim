@@ -14,11 +14,16 @@ namespace sas {
 // Deterministic: the same recipe gives byte-identical text (fixed key order, part factors sorted by name).
 std::string recipeToJson(const AmpRecipe& recipe);
 
-// Never throws. nullopt + a plain-English message for corrupt JSON, a missing or wrong-typed key, a format other than 1, or a block that
-// `catalogue` does not have. Unknown extra keys are ignored.
+// Never throws. nullopt + a plain-English message for corrupt JSON, a missing or wrong-typed key, a format other than 1, a block that
+// `catalogue` does not have, or a part factor that is not a number from kMinPartFactor to kMaxPartFactor. Unknown extra keys are ignored.
 std::optional<AmpRecipe> recipeFromJson(const std::string& text, std::string* error, const BlockCatalogue& catalogue = embeddedBlocks());
 
-// false (with the reason in *why) for a recipe that would not read back: a NaN or infinite part factor (JSON has no such number).
+// The range of a component edit (a factor on the value drawn): what the plugin plays (its Circuit page offers no more), and what a recipe
+// may hold.
+constexpr double kMinPartFactor = 0.1, kMaxPartFactor = 10.0;
+
+// false (with the reason in *why) for a recipe that would not read back: a NaN or infinite part factor (JSON has no such number), or one
+// outside kMinPartFactor .. kMaxPartFactor.
 // recipeToJson does not check; AmpLibrary::save does.
 bool recipeIsSavable(const AmpRecipe& recipe, std::string* why);
 

@@ -122,10 +122,14 @@ std::vector<Plate> findPlates(const AmpDef& def, const std::vector<std::string>&
     return plates;
 }
 
+// Thrown by Bench::step when the caller's stop predicate says so; validateAmp catches it (not a std::exception, so no other handler does).
+struct Stopped {};
+
 // The amp as the chain's Normal quality runs it: the full circuits with triode tables at twice the host rate, behind the 2x oversampler.
 class Bench {
 public:
-    explicit Bench(const AmpDef& def) : def_(def), amp_(def, 2.0 * kHostFs, false, true), cab_(float(kHostFs)) {
+    Bench(const AmpDef& def, const std::function<bool()>& stop)
+        : def_(def), stop_(stop), amp_(def, 2.0 * kHostFs, false, true), cab_(float(kHostFs)) {
         double compDb = def.preamp.jacks.empty() ? 0.0 : def.preamp.jacks[0].levelDb;
         for (const auto& sd : def.preamp.selectors)
             if (!sd.positions.empty()) compDb += sd.positions[0].levelDb;
@@ -143,6 +147,7 @@ public:
 
     // One host sample of guitar volts in; speaker volts out.
     double step(double vin) {
+        if (stop_ && (++steps_ & 1023u) == 0 && stop_()) throw Stopped{};
         const double v = os_.process(float(vin), [&](float s) { return float(amp_.process(double(s) * comp_)); });
         if (!std::isfinite(v)) finite_ = false;
         last_ = v;
@@ -171,6 +176,8 @@ public:
 private:
     void apply(const std::vector<double>& k) { amp_.setKnobs(k, def_.power.presenceDefault, powerKnobs_); }
     const AmpDef& def_;
+    const std::function<bool()>& stop_;
+    std::uint32_t steps_ = 0;
     FullAmp amp_;
     Oversampler os_{1};
     CabFilter cab_;
@@ -229,7 +236,9 @@ std::vector<std::vector<std::size_t>> gridOf(std::size_t n, ValidationMode mode)
 
 std::size_t validationGridPositions(std::size_t gainPots, ValidationMode mode) { return gridOf(gainPots, mode).size(); }
 
-ValidationResult validateAmp(const AmpDef& def, const std::vector<std::string>& knobGainNames, ValidationMode mode) {
+namespace {
+
+ValidationResult validate(const AmpDef& def, const std::vector<std::string>& knobGainNames, ValidationMode mode, const std::function<bool()>& stop) {
     ValidationResult r;
     for (const auto& p : def.probes) r.probeFullScales.push_back(p.fullScale);
     r.outputDb = def.outputDb;
@@ -258,7 +267,7 @@ ValidationResult validateAmp(const AmpDef& def, const std::vector<std::string>& 
 
     std::unique_ptr<Bench> bench;
     try {
-        bench = std::make_unique<Bench>(def);
+        bench = std::make_unique<Bench>(def, stop);
     } catch (const std::exception& e) {
         r.reasons.push_back(std::string("the circuit has no DC operating point (") + e.what() + "): try fewer stages or other blocks");
         return r;
@@ -437,6 +446,25 @@ ValidationResult validateAmp(const AmpDef& def, const std::vector<std::string>& 
     }
     r.ok = r.reasons.empty();
     return r;
+}
+
+}  // namespace
+
+ValidationResult validateAmp(const AmpDef& def, const std::vector<std::string>& knobGainNames, ValidationMode mode, const std::function<bool()>& stop) {
+    if (stop && stop()) {
+        ValidationResult r;
+        r.stopped = true;
+        r.reasons = {"the check was stopped"};
+        return r;
+    }
+    try {
+        return validate(def, knobGainNames, mode, stop);
+    } catch (const Stopped&) {
+        ValidationResult r;
+        r.stopped = true;
+        r.reasons = {"the check was stopped"};
+        return r;
+    }
 }
 
 void applyValidation(AmpDef& def, const ValidationResult& result) {

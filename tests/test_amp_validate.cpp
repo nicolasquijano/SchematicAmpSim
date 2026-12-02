@@ -107,7 +107,8 @@ TEST_CASE("every factory amp passes validation", "[slow]") {
         CHECK(std::isfinite(r.outputDb));
         CHECK(r.probeFullScales.size() == def.probes.size());
         // The level method agrees with the factory levelling where the amp was levelled at the reference.
-        if (!byPeak.count(id)) CHECK(std::abs(r.outputDb - def.outputDb) < 1.0);
+        // (1.5 dB: the Super Lead sits at 0.94 dB, close to a 1 dB bound.)
+        if (!byPeak.count(id)) CHECK(std::abs(r.outputDb - def.outputDb) < 1.5);
         // Every factory amp sits inside the trim a built amp may take (the backstop against dead amps).
         CHECK(r.outputDb < 60.0);
         ++checked;
@@ -310,7 +311,7 @@ AfterNote afterNote(const AmpDef& def) {
 
 // The Reduced grid (a user amp's edits) against the Full one (saving to the library): fewer positions, the same verdict on a good five-stage
 // amp and on a squealing one, in a fraction of the time. SAS_REDUCED_VERBOSE=1 prints the times.
-TEST_CASE("the reduced grid validates a built amp in a fraction of the full grid") {
+TEST_CASE("the reduced grid validates a built amp in a fraction of the full grid", "[slow]") {
     // The position counts: 3^n for Full; for Reduced all at 0.5, each pot alone at 0.2 and 0.8, all at 0.2, all at 0.8 (each once).
     CHECK(validationGridPositions(5, ValidationMode::Full) == 243);
     CHECK(validationGridPositions(3, ValidationMode::Full) == 27);
@@ -417,4 +418,24 @@ TEST_CASE("five gain stages build, map to gain4 and gain5, and validate or are r
                 CHECK((after.last < 0.02 || after.hz < 150.0 || after.last < 0.8 * after.before));
             }
         }
+}
+
+TEST_CASE("validateAmp stops soon after its stop predicate says so") {
+    const AmpDef def = loadEmbeddedAmp("jcm800_2203");
+    // Asked at once: nothing runs.
+    int calls = 0;
+    ValidationResult r = validateAmp(def, factoryGainKnobs(def), ValidationMode::Full, [&] { return ++calls > 0; });
+    CHECK(r.stopped);
+    CHECK_FALSE(r.ok);
+    CHECK(calls == 1);
+    // Asked on the way (every thousand samples or so): it ends a moment after the predicate turns, long before the 1.4 s or more a run takes.
+    calls = 0;
+    const auto t0 = std::chrono::steady_clock::now();
+    r = validateAmp(def, factoryGainKnobs(def), ValidationMode::Full, [&] { return ++calls > 20; });
+    const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    INFO("stopped after " << seconds << " s and " << calls << " questions");
+    CHECK(r.stopped);
+    CHECK_FALSE(r.ok);
+    CHECK(calls == 21);
+    CHECK(seconds < 1.0);
 }

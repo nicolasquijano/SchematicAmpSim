@@ -99,6 +99,11 @@ std::vector<const BlockVariantDef*> BlockCatalogue::variants(const std::string& 
 }
 
 void BlockCatalogue::add(BlockVariantDef v) {
+    // A (kind, id, version) names one block for good: recipes in projects and in My amps refer to it. A second one would make find()
+    // depend on the order of the folders.
+    for (const auto& have : all_)
+        if (have.kind == v.kind && have.id == v.id && have.version == v.version)
+            throw std::runtime_error("block catalogue: " + v.kind + "/" + v.id + " version " + std::to_string(v.version) + " is there twice");
     all_.push_back(std::move(v));
 }
 

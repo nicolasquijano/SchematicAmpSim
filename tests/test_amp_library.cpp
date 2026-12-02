@@ -357,3 +357,27 @@ TEST_CASE("amps with names outside the ANSI code page save, list, load, overwrit
     CHECK(lib.save(simple("cccccccc-cccc-4ccc-8ccc-cccccccccccc", accents), false) == AmpLibrary::SaveResult::NameTaken);
     for (const auto& e : fs::directory_iterator(dir.path)) CHECK(e.path().extension() == ".sasamp");
 }
+
+TEST_CASE("a part factor outside 0.1 to 10, or not finite, is refused on read and on save") {
+    // The plugin plays only factors from 0.1 to 10 (SasProcessor's cleanPartFactors): a file holding another one is not read, with a reason.
+    for (const std::string bad : {"0.05", "11", "-1"}) {
+        INFO(bad);
+        std::string why;
+        CHECK_FALSE(recipeFromJson(mutated(realRecipe(), "1.1", bad), &why).has_value());
+        CHECK(why.find("G2_RP") != std::string::npos);
+    }
+    // A number too big for a double: refused as well (the JSON reader does not take it).
+    CHECK_FALSE(recipeFromJson(mutated(realRecipe(), "1.1", "1e999"), nullptr).has_value());
+    for (const std::string good : {"0.1", "10", "1"}) {
+        INFO(good);
+        std::string why;
+        const auto r = recipeFromJson(mutated(realRecipe(), "1.1", good), &why);
+        INFO(why);
+        CHECK(r.has_value());
+    }
+    AmpRecipe r = realRecipe();
+    r.partFactors["G1_CK"] = 20.0;
+    std::string why;
+    CHECK_FALSE(recipeIsSavable(r, &why));
+    CHECK(why.find("G1_CK") != std::string::npos);
+}

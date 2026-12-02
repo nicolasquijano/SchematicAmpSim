@@ -26,7 +26,7 @@ public:
     const BlockVariantDef* find(const std::string& kind, const std::string& id, int version) const;
     // The latest version of every variant of `kind`, by id.
     std::vector<const BlockVariantDef*> variants(const std::string& kind) const;
-    void add(BlockVariantDef v);
+    void add(BlockVariantDef v);  // throws std::runtime_error when the catalogue has that kind, id and version already
 
 private:
     std::vector<BlockVariantDef> all_;

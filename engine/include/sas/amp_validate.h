@@ -23,6 +23,7 @@
 // four, 12.6 to 16 s for five (2026-12-01, one recipe per stack), 1.4 to 8 s for the factory amps.
 
 #include <cstddef>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -36,6 +37,7 @@ struct ValidationResult {
     double outputDb = 0;                  // the trim (amp.json output_db) that puts the amp at the factory reference
     std::vector<double> probeFullScales;  // one per def.probes, in order
     std::size_t gridPositions = 0;        // how many gain grid positions the hot signal ran at (validationGridPositions)
+    bool stopped = false;                 // `stop` said so before the end: not ok, and nothing measured is meaningful
 };
 
 // The gain grid of step 4 (the hot signal at each position; every other check is the same in both modes):
@@ -50,8 +52,10 @@ enum class ValidationMode { Reduced, Full };
 std::size_t validationGridPositions(std::size_t gainPots, ValidationMode mode);
 
 // `knobGainNames`: the names of the amp's gain pots (a built amp: builtGainSlots(), sas/amp_builder.h); names the
-// def does not have are ignored.
-ValidationResult validateAmp(const AmpDef& def, const std::vector<std::string>& knobGainNames, ValidationMode mode = ValidationMode::Full);
+// def does not have are ignored. `stop` (any thread may make it true) is asked every thousand samples or so: once it
+// says true, validateAmp returns within a fraction of a second with `stopped` (a teardown need not wait for a validation of 16 s).
+ValidationResult validateAmp(const AmpDef& def, const std::vector<std::string>& knobGainNames, ValidationMode mode = ValidationMode::Full,
+                             const std::function<bool()>& stop = {});
 // Sets def.outputDb and each probe's full scale from the result.
 void applyValidation(AmpDef& def, const ValidationResult& result);
 

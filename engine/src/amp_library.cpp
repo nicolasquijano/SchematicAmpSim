@@ -184,7 +184,10 @@ std::optional<AmpRecipe> recipeFromJson(const std::string& text, std::string* er
         if (!factors.is_object()) fail("the key \"partFactors\" must be an object");
         for (auto it = factors.begin(); it != factors.end(); ++it) {
             if (!it.value().is_number()) fail("the part factor \"" + it.key() + "\" must be a number");
-            r.partFactors[it.key()] = it.value().get<double>();
+            const double f = it.value().get<double>();
+            if (!std::isfinite(f) || f < kMinPartFactor || f > kMaxPartFactor)
+                return bad("The part factor of " + it.key() + " is " + it.value().dump() + "; it must be from 0.1 to 10.");
+            r.partFactors[it.key()] = f;
         }
         return r;
     } catch (const ParseError& e) {
@@ -287,6 +290,9 @@ bool recipeIsSavable(const AmpRecipe& recipe, std::string* why) {
     for (const auto& [name, f] : recipe.partFactors)
         if (!std::isfinite(f)) {
             if (why) *why = "The part factor of " + name + " is not a finite number, so the amp could not be read back.";
+            return false;
+        } else if (f < kMinPartFactor || f > kMaxPartFactor) {
+            if (why) *why = "The part factor of " + name + " is outside 0.1 to 10, so the amp could not be read back.";
             return false;
         }
     return true;

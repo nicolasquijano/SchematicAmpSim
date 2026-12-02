@@ -545,7 +545,7 @@ std::vector<double> converges(const AmpDef& def, double volts, double seconds, c
 
 }  // namespace
 
-TEST_CASE("sampled block combinations build and converge or are refused with a reason") {
+TEST_CASE("sampled block combinations build and converge or are refused with a reason", "[slow]") {
     const BlockCatalogue& cat = embeddedBlocks();
     const std::vector<std::string> inputs{"high", "low"}, gains{"normal", "cold", "hot", "diodes"},
         stacks{"marshall", "fender", "vox", "hiwatt", "baxandall"}, masters{"volume", "none"}, pis{"longtail", "cathodyne"},
