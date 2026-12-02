@@ -284,6 +284,133 @@ TEST_CASE("a sixth gain pot is refused") {
     CHECK(missing.error.find("3") != std::string::npos);
 }
 
+namespace {
+
+// The value text of a part of a built amp's netlists ("R G2_RFT G2_c G3_in 774.573k" -> "774.573k"), "" when there is none.
+std::string partValue(const AmpBuildResult& r, const std::string& part) {
+    for (const auto& [file, text] : r.files) {
+        std::istringstream is(text);
+        for (std::string line; std::getline(is, line);) {
+            std::istringstream ls(line);
+            std::vector<std::string> t;
+            for (std::string w; ls >> w;) t.push_back(w);
+            if (t.size() >= 5 && t[1] == part) return t[4];
+        }
+    }
+    return {};
+}
+
+double siValue(const std::string& text) {
+    char* end = nullptr;
+    double v = std::strtod(text.c_str(), &end);
+    if (*end == 'k') v *= 1e3;
+    if (*end == 'M') v *= 1e6;
+    return v;
+}
+
+}  // namespace
+
+TEST_CASE("a gain stage can be fixed: two resistors at its knob's default, no knob") {
+    const BlockCatalogue cat = stubCatalogue();
+    AmpRecipe r = twoStageRecipe();
+    r.blocks.insert(r.blocks.begin() + 3, {{"G3", "gain", "normal", 1}, {"G4", "gain", "normal", 1}, {"G5", "gain", "normal", 1}});
+    for (auto& b : r.blocks) b.fixedGain = b.kind == "gain" && b.instance != "G1";
+    const AmpBuildResult result = buildAmp(r, cat);
+    INFO(result.error);
+    REQUIRE(result.ok);
+    const AmpDef def = loadBuiltAmp(result);
+    CHECK(def.preamp.stages.size() == 5);  // still cut after every gain stage
+    // One gain knob, on volume; no gain2..5.
+    CHECK(def.preamp.knobs[def.knobIndex("volume")].pot.top == "G1_VRT");
+    for (const char* gone : {"volume2", "clean_gain", "gain4", "gain5"}) CHECK_THROWS(def.knobIndex(gone));
+    std::vector<std::string> labels;
+    for (const auto& u : def.ui)
+        if (u.group == "GAIN") labels.push_back(u.param + " " + u.label);
+    CHECK(labels == std::vector<std::string>{"volume GAIN"});
+    // The fixed stages: G<n>_RFT and G<n>_RFB at the pot's default (0.6 of a 1M log pot), as the engine's taper puts the pot there; no VRT / VRB.
+    const double f = potTaper(Taper::Log, 0.6), top = std::max(1e6 * (1.0 - f), 100.0), bottom = std::max(1e6 * f, 100.0);
+    const std::set<std::string> names(result.partNames.begin(), result.partNames.end());
+    for (const char* g : {"G2", "G3", "G4", "G5"}) {
+        INFO(g);
+        const std::string p = std::string(g) + "_";
+        CHECK(names.count(p + "RFT") == 1);
+        CHECK(names.count(p + "RFB") == 1);
+        CHECK(names.count(p + "VRT") == 0);
+        CHECK(names.count(p + "VRB") == 0);
+        CHECK(std::abs(siValue(partValue(result, p + "RFT")) / top - 1.0) < 1e-5);
+        CHECK(std::abs(siValue(partValue(result, p + "RFB")) / bottom - 1.0) < 1e-5);
+    }
+    CHECK(names.count("G1_VRT") == 1);
+    CHECK(def.probes.size() == 6);  // V1..V5 and OUT: a fixed stage keeps its meter
+    play(def);
+
+    // At its default the fixed stage plays as the stage with a knob: the same divider.
+    AmpRecipe knobs = r;
+    for (auto& b : knobs.blocks) b.fixedGain = false;
+    const AmpDef knobDef = loadBuiltAmp(buildAmp(knobs, cat));
+    Preamp a(def, 48000.0, 410.0), b(knobDef, 48000.0, 410.0);
+    double diff = 0.0, peak = 0.0;
+    for (int i = 0; i < 2400; ++i) {
+        const double in = 0.05 * std::sin(2.0 * 3.14159265358979 * 220.0 * i / 48000.0), ya = a.process(in), yb = b.process(in);
+        diff = std::max(diff, std::abs(ya - yb));
+        peak = std::max(peak, std::abs(yb));
+    }
+    CHECK(peak > 0.0);
+    CHECK(diff < 1e-4 * peak);
+
+    // The knob moves to the first stage that has one: G1 fixed, G3 on a knob -> G3 on volume.
+    r.blocks[1].fixedGain = true;
+    r.blocks[3].fixedGain = false;  // G3
+    const AmpBuildResult moved = buildAmp(r, cat);
+    INFO(moved.error);
+    REQUIRE(moved.ok);
+    const AmpDef movedDef = loadBuiltAmp(moved);
+    CHECK(movedDef.preamp.knobs[movedDef.knobIndex("volume")].pot.top == "G3_VRT");
+    CHECK_THROWS(movedDef.knobIndex("volume2"));
+
+    // No gain knob at all is an amp too.
+    for (auto& blk : r.blocks) blk.fixedGain = blk.kind == "gain";
+    const AmpBuildResult none = buildAmp(r, cat);
+    INFO(none.error);
+    REQUIRE(none.ok);
+    for (const auto& k : loadBuiltAmp(none).preamp.knobs) CHECK(k.name != "volume");
+
+    // fixedGain belongs to gain stages.
+    AmpRecipe stack = twoStageRecipe();
+    stack.blocks[3].fixedGain = true;
+    const AmpBuildResult refused = buildAmp(stack, cat);
+    CHECK_FALSE(refused.ok);
+    CHECK(refused.error.find("S1") != std::string::npos);
+    CHECK(refused.error.find("gain stage") != std::string::npos);
+}
+
+TEST_CASE("a sixth gain stage is refused even when it is fixed") {
+    const BlockCatalogue cat = stubCatalogue();
+    AmpRecipe r = twoStageRecipe();
+    r.blocks.insert(r.blocks.begin() + 3, {{"G3", "gain", "normal", 1}, {"G4", "gain", "normal", 1}, {"G5", "gain", "normal", 1}, {"G6", "gain", "normal", 1}});
+    for (auto& b : r.blocks) b.fixedGain = b.kind == "gain" && b.instance != "G1";
+    const AmpBuildResult result = buildAmp(r, cat);
+    CHECK_FALSE(result.ok);
+    CHECK(result.error.find("6 gain stages: at most five") != std::string::npos);
+    CHECK_THROWS(buildDrawings(r, cat));
+}
+
+TEST_CASE("dropping the edits of parts a build no longer has keeps the others") {
+    const BlockCatalogue cat = stubCatalogue();
+    AmpRecipe r = twoStageRecipe();
+    r.partFactors = {{"G2_RK", 0.5}, {"G2_VRT", 2.0}, {"T:G2_V", 1.5}, {"G1_VRT", 3.0}, {"G2_RFT", 0.7}};
+    r.blocks[2].fixedGain = true;
+    const AmpBuildResult built = buildAmp(r, cat);
+    INFO(built.error);
+    REQUIRE(built.ok);
+    dropVanishedEdits(r, "G2", built);
+    // G2's pot sections are gone; its RK, its tube and its new RFT are there. G1's edits are not G2's business.
+    CHECK(r.partFactors == std::map<std::string, double>{{"G2_RK", 0.5}, {"T:G2_V", 1.5}, {"G1_VRT", 3.0}, {"G2_RFT", 0.7}});
+    r.blocks[2].fixedGain = false;
+    dropVanishedEdits(r, "G2", buildAmp(r, cat));
+    CHECK(r.partFactors == std::map<std::string, double>{{"G2_RK", 0.5}, {"T:G2_V", 1.5}, {"G1_VRT", 3.0}});
+}
+
 TEST_CASE("a fragment node without its $ is refused") {
     BlockCatalogue cat = stubCatalogue();
     // The plate node `p` lacks its `$`: used twice, both plates would be one node.
@@ -757,9 +884,14 @@ TEST_CASE("a built amp split in stages matches its one-netlist version", "[slow]
          {{"input", "high"}, {"gain", "cold"}, {"gain", "hot"}, {"gain", "normal"}, {"stack", "fender"}, {"master", "volume"}, {"pi", "longtail"},
           {"power", "el34x4"}}},
         {"1 gain stage", {{"input", "high"}, {"gain", "normal"}, {"stack", "marshall"}, {"master", "volume"}, {"pi", "longtail"}, {"power", "el34x4"}}},
+        // Task 14: the first recipe with its second and third stages fixed (one gain knob): a fixed stage is the same divider at the pot's
+        // default, so the cut stage sees what it sees in the one-netlist build.
+        {"3 gain stages, 2 fixed",
+         {{"input", "high"}, {"gain", "normal"}, {"gain", "hot"}, {"gain", "normal"}, {"stack", "marshall"}, {"master", "volume"}, {"pi", "longtail"}, {"power", "el34x4"}}},
     };
     for (const auto& [name, blocks] : recipes) {
-        const AmpRecipe recipe = recipeOf(cat, name, blocks);
+        AmpRecipe recipe = recipeOf(cat, name, blocks);
+        if (name == "3 gain stages, 2 fixed") recipe.blocks[2].fixedGain = recipe.blocks[3].fixedGain = true;
         const AmpBuildResult split = buildAmp(recipe, cat), full = buildAmp(recipe, cat, true);
         INFO(name << ": " << split.error << full.error);
         REQUIRE(split.ok);
@@ -982,6 +1114,38 @@ TEST_CASE("a built amp's drawing has what the Circuit page reads") {
     CHECK(fiveDrawings.preampSvg.find("pot_gain4") != std::string::npos);
     CHECK(fiveDrawings.preampSvg.find("pot_gain5") != std::string::npos);
     CHECK(fiveDrawings.preampSvg.find("pot_gain\"") == std::string::npos);
+}
+
+TEST_CASE("a fixed gain stage is drawn with its two resistors instead of a knob") {
+    const BlockCatalogue& cat = embeddedBlocks();
+    AmpRecipe five = recipeOf(cat, "One knob", {{"input", "high"}, {"gain", "normal"}, {"gain", "cold"}, {"gain", "hot"}, {"gain", "diodes"},
+                                                {"gain", "normal"}, {"stack", "fender"}, {"master", "volume"}, {"pi", "longtail"}, {"power", "el34x4"}});
+    for (std::size_t i = 2; i <= 5; ++i) five.blocks[i].fixedGain = true;  // B3..B6: only B2 has a knob
+    const AmpBuildResult result = buildAmp(five, cat);
+    INFO(result.error);
+    REQUIRE(result.ok);
+    const AmpDef def = loadBuiltAmp(result);
+    const AmpDrawings d = buildDrawings(five, cat);
+    checkDrawings(five, result, def, d);  // every R / C anchored with its netlist value, one pot per knob, no `$` left
+    CHECK(d.preampSvg.find("pot_volume\"") != std::string::npos);
+    for (const char* gone : {"pot_volume2", "pot_clean_gain", "pot_gain4", "pot_gain5", "pot_gain\""}) CHECK(d.preampSvg.find(gone) == std::string::npos);
+    for (const char* b : {"B3", "B4", "B5", "B6"}) {
+        INFO(b);
+        CHECK(d.preampSvg.find(std::string("@R:") + b + "_RFT\"") != std::string::npos);
+        CHECK(d.preampSvg.find(std::string("@R:") + b + "_RFB\"") != std::string::npos);
+        CHECK(d.preampSvg.find(std::string("res_") + b + "_RFT\"") != std::string::npos);
+    }
+    // The first stage fixed, the others on knobs: the knob slots go in order to the stages that have one, as in amp.json.
+    for (auto& b : five.blocks) b.fixedGain = false;
+    five.blocks[1].fixedGain = true;
+    const AmpBuildResult first = buildAmp(five, cat);
+    INFO(first.error);
+    REQUIRE(first.ok);
+    const AmpDef firstDef = loadBuiltAmp(first);
+    CHECK(firstDef.preamp.knobs[firstDef.knobIndex("volume")].pot.top == "B3_VRT");
+    CHECK(firstDef.preamp.knobs[firstDef.knobIndex("gain4")].pot.top == "B6_VRT");
+    CHECK_THROWS(firstDef.knobIndex("gain5"));
+    checkDrawings(five, first, firstDef, buildDrawings(five, cat));
 }
 
 TEST_CASE("every catalogue variant alone draws all its parts") {

@@ -20,7 +20,8 @@
 //
 // Pure: no global state, no files; the def is not modified. Cost: about 5.4 s of audio through the full circuits plus 0.19 s per grid
 // position (3, 9, 27, 81 or 243). Measured (Release, one thread): 0.6 to 1.2 s for built amps of one or two gain pots, 4.3 to 5.2 s for
-// four, 12.6 to 16 s for five (2026-12-01, one recipe per stack), 1.4 to 8 s for the factory amps.
+// four, 12.6 to 16 s for five (2026-12-01, one recipe per stack), 1.4 to 8 s for the factory amps. The grid runs over the gain pots the
+// amp has: five gain stages with one knob (the others fixed, BlockInstance::fixedGain) took 1.3 s against 12.3 s with five (2026-12-02).
 
 #include <cstddef>
 #include <functional>

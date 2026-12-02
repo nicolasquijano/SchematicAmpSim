@@ -1,6 +1,8 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <limits>
 #include <filesystem>
@@ -94,6 +96,140 @@ TEST_CASE("a recipe survives JSON and rebuilds byte for byte") {
     CHECK(b.ampJson == a.ampJson);
     CHECK(buildAmp(recipe, cat).ampJson == a.ampJson);
     CHECK(text.find("\"format\": 1") != std::string::npos);
+}
+
+namespace {
+
+// FNV-1a 64 of a built amp (amp.json, every netlist) and its two drawings.
+std::uint64_t buildHash(const AmpBuildResult& b, const AmpDrawings& d) {
+    std::uint64_t h = 1469598103934665603ull;
+    auto add = [&](const std::string& s) {
+        for (unsigned char c : s) h = (h ^ c) * 1099511628211ull;
+        h = (h ^ 0xffu) * 1099511628211ull;
+    };
+    add(b.ampJson);
+    for (const auto& [file, text] : b.files) {
+        add(file);
+        add(text);
+    }
+    add(d.preampSvg);
+    add(d.powerSvg);
+    return h;
+}
+
+}  // namespace
+
+// A recipe saved before a gain stage could be fixed (no "fixedGain" key) loads with every stage on a knob and builds byte for byte what it
+// built then: the hash was taken from the build of 677200b (before Task 14).
+TEST_CASE("a recipe saved before fixed gain stages loads and builds as it did") {
+    const std::string saved = R"({
+  "format": 1,
+  "id": "6f1c2d4e-0000-4000-8000-000000000001",
+  "name": "Saved before",
+  "colour": "#c08040",
+  "blocks": [
+    {
+      "instance": "I1",
+      "kind": "input",
+      "variant": "high",
+      "version": 1
+    },
+    {
+      "instance": "G1",
+      "kind": "gain",
+      "variant": "normal",
+      "version": 1
+    },
+    {
+      "instance": "G2",
+      "kind": "gain",
+      "variant": "hot",
+      "version": 1
+    },
+    {
+      "instance": "G3",
+      "kind": "gain",
+      "variant": "diodes",
+      "version": 1
+    },
+    {
+      "instance": "S1",
+      "kind": "stack",
+      "variant": "fender",
+      "version": 1
+    },
+    {
+      "instance": "M1",
+      "kind": "master",
+      "variant": "volume",
+      "version": 1
+    },
+    {
+      "instance": "PI1",
+      "kind": "pi",
+      "variant": "longtail",
+      "version": 1
+    },
+    {
+      "instance": "P1",
+      "kind": "power",
+      "variant": "el34x4",
+      "version": 1
+    }
+  ],
+  "partFactors": {
+    "G1_CK": 0.1,
+    "G2_RA": 1.1
+  },
+  "nextInstance": 9
+}
+)";
+    std::string error;
+    const auto r = recipeFromJson(saved, &error);
+    INFO(error);
+    REQUIRE(r.has_value());
+    CHECK(recipeToJson(*r) == saved);  // written back without the new key
+    const AmpBuildResult b = buildAmp(*r, embeddedBlocks());
+    INFO(b.error);
+    REQUIRE(b.ok);
+    const AmpDrawings d = buildDrawings(*r, embeddedBlocks());
+    const std::uint64_t h = buildHash(b, d);
+    if (std::getenv("SAS_PRINT_HASH")) std::printf("build hash %llu\n", static_cast<unsigned long long>(h));
+    CHECK(h == 663958286537758119ull);  // the build of 677200b
+    for (const auto& blk : r->blocks) CHECK_FALSE(blk.fixedGain);
+}
+
+TEST_CASE("a fixed gain stage survives JSON; the key is written only for a fixed stage and read tolerantly") {
+    AmpRecipe recipe = realRecipe();
+    recipe.blocks[2].fixedGain = true;  // G2
+    const std::string text = recipeToJson(recipe);
+    CHECK(text.find("\"fixedGain\": true") != std::string::npos);
+    CHECK(text.find("\"fixedGain\"") == text.rfind("\"fixedGain\""));  // once: the other blocks do not write it
+    CHECK(recipeToJson(realRecipe()).find("fixedGain") == std::string::npos);
+    std::string error;
+    const auto back = recipeFromJson(text, &error);
+    INFO(error);
+    REQUIRE(back.has_value());
+    REQUIRE(back->blocks.size() == recipe.blocks.size());
+    for (std::size_t i = 0; i < recipe.blocks.size(); ++i) CHECK(back->blocks[i].fixedGain == (i == 2));
+    CHECK(recipeToJson(*back) == text);
+    const AmpBuildResult a = buildAmp(recipe, embeddedBlocks()), b = buildAmp(*back, embeddedBlocks());
+    INFO(a.error);
+    REQUIRE(a.ok);
+    REQUIRE(b.ok);
+    CHECK(a.files == b.files);
+    CHECK(a.ampJson == b.ampJson);
+    // Read tolerantly: false written out, or a key that is not a bool, is a stage on a knob; on a block that is not a gain stage it is ignored.
+    for (const char* odd : {"false", "1", "\"yes\""}) {
+        const auto r = recipeFromJson(mutated(recipe, "\"fixedGain\": true", std::string("\"fixedGain\": ") + odd), &error);
+        INFO(odd << ": " << error);
+        REQUIRE(r.has_value());
+        CHECK_FALSE(r->blocks[2].fixedGain);
+    }
+    const auto onStack = recipeFromJson(mutated(recipe, "\"variant\": \"marshall\"", "\"variant\": \"marshall\", \"fixedGain\": true"), &error);
+    INFO(error);
+    REQUIRE(onStack.has_value());
+    CHECK_FALSE(onStack->blocks[3].fixedGain);
 }
 
 TEST_CASE("a corrupt library file is skipped and reported") {

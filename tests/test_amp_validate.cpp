@@ -420,6 +420,44 @@ TEST_CASE("five gain stages build, map to gain4 and gain5, and validate or are r
         }
 }
 
+// Task 14: five gain stages with one knob (the second to fifth fixed) validate on a grid of one pot (3 positions in the Full mode instead of
+// 243), so the Full check takes a fraction of the five-knob one. SAS_FIVE_VERBOSE=1 prints both times.
+TEST_CASE("five gain stages with one gain knob validate on the grid of one pot", "[slow]") {
+    const BlockCatalogue& cat = embeddedBlocks();
+    AmpRecipe r;
+    r.id = "6f1c2d4e-0000-4000-8000-000000000114";
+    r.name = "One knob";
+    r.colour = "#a03020";
+    r.blocks = {{"I1", "input", "high", 1},   {"G1", "gain", "normal", 1}, {"G2", "gain", "cold", 1},   {"G3", "gain", "hot", 1},
+                {"G4", "gain", "diodes", 1}, {"G5", "gain", "normal", 1}, {"S1", "stack", "fender", 1}, {"M1", "master", "volume", 1},
+                {"PI1", "pi", "longtail", 1}, {"P1", "power", "el34x4", 1}};
+    for (auto& b : r.blocks) b.version = cat.find(b.kind, b.variant, 0)->version;
+    auto timed = [&](const AmpRecipe& recipe, ValidationResult& v) {
+        const AmpBuildResult b = buildAmp(recipe, cat);
+        INFO(b.error);
+        REQUIRE(b.ok);
+        const AmpDef def = loadBuiltAmp(b);
+        const auto t0 = std::chrono::steady_clock::now();
+        v = validateAmp(def, builtGainSlots());
+        return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    };
+    ValidationResult five, one;
+    const double fiveSeconds = timed(r, five);
+    for (auto& b : r.blocks) b.fixedGain = b.kind == "gain" && b.instance != "G1";
+    const double oneSeconds = timed(r, one);
+    std::string why;
+    for (const auto& s : one.reasons) why += "\n  " + s;
+    if (std::getenv("SAS_FIVE_VERBOSE"))
+        std::printf("5 stages, fender: 5 knobs %s in %.1f s (%zu positions), 1 knob %s in %.1f s (%zu positions)%s\n", five.ok ? "passes" : "refused",
+                    fiveSeconds, five.gridPositions, one.ok ? "passes" : "refused", oneSeconds, one.gridPositions, why.c_str());
+    INFO("five knobs " << fiveSeconds << " s, one knob " << oneSeconds << " s:" << why);
+    CHECK(five.gridPositions == 243);
+    CHECK(one.gridPositions == 3);
+    CHECK((one.ok == one.reasons.empty()));
+    for (const auto& s : one.reasons) CHECK(s.size() > 20);
+    CHECK(oneSeconds < 0.5 * fiveSeconds);
+}
+
 TEST_CASE("validateAmp stops soon after its stop predicate says so") {
     const AmpDef def = loadEmbeddedAmp("jcm800_2203");
     // Asked at once: nothing runs.

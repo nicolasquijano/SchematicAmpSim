@@ -8,10 +8,12 @@
 #include <set>
 #include <sstream>
 #include <stdexcept>
+#include <tuple>
 
 #include <nlohmann/json.hpp>
 
 #include "sas/netlist.h"
+#include "sas/preamp.h"
 
 namespace sas {
 
@@ -44,24 +46,64 @@ bool removeBlock(AmpRecipe& recipe, const std::string& instance) {
 
 namespace {
 
+// The second word of every element line of a built amp's netlists: its parts and tubes ("R G1_RK ..." -> G1_RK, "T G1_V ..." -> G1_V).
+std::set<std::string> elementsOf(const AmpBuildResult& built) {
+    std::set<std::string> names;
+    for (const auto& [file, text] : built.files) {
+        std::istringstream is(text);
+        for (std::string line; std::getline(is, line);) {
+            std::istringstream ls(line);
+            std::string first, second;
+            if (!(ls >> first >> second) || first[0] == '*' || first[0] == '.') continue;
+            names.insert(second);
+        }
+    }
+    return names;
+}
+
+}  // namespace
+
+void dropVanishedEdits(AmpRecipe& recipe, const std::string& instance, const AmpBuildResult& built) {
+    if (instance.empty()) return;
+    const auto names = elementsOf(built);
+    const std::string part = instance + "_", tube = "T:" + instance + "_";
+    for (auto e = recipe.partFactors.begin(); e != recipe.partFactors.end();) {
+        const std::string& key = e->first;
+        const bool own = key.rfind(part, 0) == 0 || key.rfind(tube, 0) == 0;
+        if (own && names.count(key.rfind("T:", 0) == 0 ? key.substr(2) : key) == 0) e = recipe.partFactors.erase(e);
+        else ++e;
+    }
+}
+
+namespace {
+
+// A knob of a block that the built amp has: every one but the gain pot of a fixed stage.
+bool hasKnob(const BlockInstance* inst, const BlockKnobDef& k) { return !(k.role == "gain" && inst->fixedGain); }
+
 // The plugin slot of every knob of every block (by block, then by role), in signal order: the preamp blocks, then the power section. A gain
-// pot takes the next of builtGainSlots(), any other knob its role. writeAmpJson and buildDrawings both take the slots from here, so the
-// drawing's pots name the knobs amp.json gives. `List` holds anything with `inst` and `def`. Throws BuildError for too many gain pots.
+// pot takes the next of builtGainSlots() (a fixed stage has none), any other knob its role. writeAmpJson and buildDrawings both take the
+// slots from here, so the drawing's pots name the knobs amp.json gives. `List` holds anything with `inst` and `def`. Throws BuildError for
+// too many gain pots, or more gain stages than there are slots (fixed ones too: the five-stage limit is the amp's, not its knobs').
 template <class List>
 std::map<const BlockInstance*, std::map<std::string, std::string>> knobSlots(const List& pre, const List& power) {
     const auto& gainSlots = builtGainSlots();
-    std::size_t gains = 0;
+    std::size_t gains = 0, stages = 0;
     for (const auto* list : {&pre, &power})
-        for (const auto& b : *list)
-            for (const auto& k : b.def->knobs) gains += k.role == "gain";
+        for (const auto& b : *list) {
+            stages += b.def->kind == "gain";
+            for (const auto& k : b.def->knobs) gains += k.role == "gain" && hasKnob(b.inst, k);
+        }
     if (gains > gainSlots.size())
         throw BuildError("the amp has " + std::to_string(gains) +
                          " gain pots: at most five (they play on the volume, volume2, clean_gain, gain4 and gain5 knobs)");
+    if (stages > gainSlots.size())
+        throw BuildError("the amp has " + std::to_string(stages) + " gain stages: at most five");
     std::map<const BlockInstance*, std::map<std::string, std::string>> slots;
     std::size_t gain = 0;
     for (const auto* list : {&pre, &power})
         for (const auto& b : *list)
-            for (const auto& k : b.def->knobs) slots[b.inst][k.role] = k.role == "gain" ? gainSlots[gain++] : k.role;
+            for (const auto& k : b.def->knobs)
+                if (hasKnob(b.inst, k)) slots[b.inst][k.role] = k.role == "gain" ? gainSlots[gain++] : k.role;
     return slots;
 }
 
@@ -104,12 +146,77 @@ bool isComment(const std::string& line) {
     return t == std::string::npos || line[t] == '*' || line[t] == ';';
 }
 
+constexpr double kPotMinOhms = 100.0;  // amp.json preamp.pot_min_ohms of a built amp (writeAmpJson)
+
+// The *@knob payload of a fragment line, or null when the line is not one.
+ojson knobLine(const std::string& line) {
+    const auto start = line.find_first_not_of(" \t");
+    if (start == std::string::npos || line.compare(start, 7, "*@knob ") != 0) return nullptr;
+    const ojson j = ojson::parse(line.substr(start + 7), nullptr, false);
+    return j.is_object() ? j : ojson(nullptr);
+}
+
+// The gain pot of a fixed stage as two resistors: the pot's sections at its default position, valued as Preamp::potValues values them
+// (potTaper, the built amp's pot_min_ohms), written with six significant digits ("774.573k").
+struct FixedPot {
+    std::string top, bottom;  // the pot's section names in the fragment ("$VRT", "$VRB")
+    std::string topValue, bottomValue;
+};
+
+std::string ohmsText(double ohms) {
+    if (ohms >= 1e6) return num(ohms / 1e6) + "M";
+    if (ohms >= 1e3) return num(ohms / 1e3) + "k";
+    return num(ohms);
+}
+
+FixedPot fixedGainPot(const BlockVariantDef& def, const std::string& what) {
+    for (const auto& line : lines(def.fragment)) {
+        const ojson k = knobLine(line);
+        if (k.is_null() || k.value("role", "") != "gain") continue;
+        const ojson pot = k.value("pot", ojson());
+        if (!pot.is_object() || pot.value("type", "") != "wiper" || !pot.contains("top") || !pot.contains("bottom") || !pot.contains("total") ||
+            !pot.at("total").is_number())
+            throw BuildError("block " + what + ": its gain pot is not a wiper pot with a top, a bottom and a total, so the stage cannot be fixed");
+        static const std::map<std::string, Taper> tapers{{"linear", Taper::Linear}, {"log", Taper::Log}, {"log10", Taper::Log10},
+                                                          {"log30", Taper::Log30}, {"revlog", Taper::RevLog}};
+        const auto taper = tapers.find(pot.value("taper", ""));
+        if (taper == tapers.end()) throw BuildError("block " + what + ": its gain pot has no taper the engine knows, so the stage cannot be fixed");
+        const double total = pot.at("total").get<double>(), f = std::clamp(potTaper(taper->second, k.value("default", 0.5)), 0.0, 1.0);
+        return {pot.at("top").get<std::string>(), pot.at("bottom").get<std::string>(), ohmsText(std::max(total * (1.0 - f), kPotMinOhms)),
+                ohmsText(std::max(total * f, kPotMinOhms))};
+    }
+    throw BuildError("block " + what + " has no gain pot, so it cannot be fixed");
+}
+
+// The fragment of a fixed stage: the gain *@knob line left out, the pot's two sections replaced by the resistors $RFT and $RFB (same nodes).
+std::string fixedFragment(const BlockVariantDef& def, const std::string& what) {
+    const FixedPot p = fixedGainPot(def, what);
+    std::string out;
+    int replaced = 0;
+    for (auto line : lines(def.fragment)) {
+        const ojson k = knobLine(line);
+        if (!k.is_null() && k.value("role", "") == "gain") continue;
+        if (!isComment(line)) {
+            const auto t = tokens(line);
+            if (t.size() >= 4 && t[0] == "R" && (t[1] == p.top || t[1] == p.bottom)) {
+                const bool top = t[1] == p.top;
+                line = std::string("R ") + (top ? "$RFT " : "$RFB ") + t[2] + " " + t[3] + " " + (top ? p.topValue : p.bottomValue);
+                ++replaced;
+            }
+        }
+        out += line + "\n";
+    }
+    if (replaced != 2) throw BuildError("block " + what + ": the gain pot's sections " + p.top + " and " + p.bottom + " are not two resistor lines of its fragment");
+    return out;
+}
+
 // One block of the recipe as it goes into a netlist.
 struct Block {
     const BlockInstance* inst = nullptr;
     const BlockVariantDef* def = nullptr;
     std::string name;           // "G2 (gain/normal v1)", for errors
     std::string inNode, outNode;  // the nodes its ports are joined at
+    std::string fragment;       // the variant's fragment, or a fixed stage's (fixedFragment)
     std::string body;           // the fragment, renamed, without comments
     std::vector<ojson> knobs;   // its *@knob lines
     std::vector<ojson> power;   // its *@power lines
@@ -220,10 +327,10 @@ void joinBlocks(std::vector<Block>& pre, std::vector<Block>& power) {
     }
     for (auto* list : {&pre, &power})
         for (auto& b : *list) {
-            checkNames(b.def->fragment, b, "fragment");
+            checkNames(b.fragment, b, "fragment");
             checkNames(b.def->inputLoad, b, "input load");
             const std::map<std::string, std::string> ports{{b.def->in, b.inNode}, {b.def->out, b.outNode}};
-            b.body = renamePorts(prefixFragment(b.def->fragment, b.inst->instance + "_"), ports, &b);
+            b.body = renamePorts(prefixFragment(b.fragment, b.inst->instance + "_"), ports, &b);
         }
 }
 
@@ -317,7 +424,7 @@ std::string writeAmpJson(const AmpRecipe& recipe, const std::vector<Block>& pre,
     std::size_t gains = 0;
     for (const auto* list : {&pre, &power})
         for (const auto& b : *list)
-            for (const auto& k : b.def->knobs) gains += k.role == "gain";
+            for (const auto& k : b.def->knobs) gains += k.role == "gain" && hasKnob(b.inst, k);
 
     ojson ui = ojson::array(), knobs = ojson::array(), presence, params = ojson::object();
     std::set<std::string> roles;
@@ -331,6 +438,7 @@ std::string writeAmpJson(const AmpRecipe& recipe, const std::vector<Block>& pre,
                 if (!listed) throw BuildError("block " + b.name + ": a *@knob line has role '" + role + "', which the block does not list");
             }
             for (const auto& kd : b.def->knobs) {
+                if (!hasKnob(b.inst, kd)) continue;  // a fixed stage's gain pot: two resistors in its fragment
                 const std::string& role = kd.role;
                 const ojson* line = nullptr;
                 for (const auto& k : b.knobs)
@@ -451,6 +559,8 @@ AmpBuildResult build(const AmpRecipe& recipe, const BlockCatalogue& catalogue, b
         b.def = catalogue.find(inst.kind, inst.variant, inst.version);
         if (!b.def) throw BuildError("block " + inst.instance + ": the catalogue has no " + what);
         b.name = inst.instance + " (" + inst.kind + "/" + inst.variant + " v" + std::to_string(b.def->version) + ")";
+        if (inst.fixedGain && inst.kind != "gain") throw BuildError("block " + b.name + ": only a gain stage can have a fixed gain");
+        b.fragment = inst.fixedGain ? fixedFragment(*b.def, b.name) : b.def->fragment;
         if (isPreampKind(inst.kind)) {
             if (!power.empty()) throw BuildError("block " + b.name + " comes after the power section");
             pre.push_back(std::move(b));
@@ -729,6 +839,48 @@ bool marker(const std::string& svg, const std::string& id, double& x, double& y)
     return true;
 }
 
+// Erases the tag whose id is `id` (with its line break), if the tile has it; returns where it was (npos if not).
+std::size_t eraseTag(std::string& svg, const std::string& id) {
+    const std::size_t at = svg.find("id=\"" + id + "\"");
+    if (at == std::string::npos) return std::string::npos;
+    const std::size_t from = svg.rfind('<', at);
+    std::size_t to = svg.find('>', at) + 1;
+    if (to < svg.size() && svg[to] == '\n') ++to;
+    svg.erase(from, to - from);
+    return from;
+}
+
+// The tile of a fixed gain stage: its gain knob (pot_$gain and its dial, pointer and label anchor) replaced by the two resistors of the
+// divider, $RFT above the wiper and $RFB below it, in the knob's place (the gain tiles bring the signal down to the knob's top, take the
+// output from its right and ground it below it), each with its value anchor (the netlist's value, so the page can edit it), in the look and
+// gradient of the tile's own plate resistor (res_$RA).
+std::string fixedTile(std::string svg, const FixedPot& pot, const std::string& what) {
+    double cx = 0.0, cy = 0.0;
+    if (!marker(svg, "pot_$gain", cx, cy)) throw std::runtime_error("the tile of " + what + " has no gain knob (pot_$gain) to replace");
+    const std::size_t ra = svg.find("<rect id=\"res_$RA\""), fill = ra == std::string::npos ? ra : svg.find(" fill=\"", ra);
+    if (fill == std::string::npos || fill > svg.find('>', ra)) throw std::runtime_error("the tile of " + what + " has no plate resistor (res_$RA) to draw the fixed gain with");
+    const std::string paint = svg.substr(fill + 7, svg.find('"', fill + 7) - fill - 7);
+    std::size_t at = eraseTag(svg, "pot_$gain");
+    for (const char* id : {"dial_$gain", "ptr_$gain", "lbl_$gain"}) {
+        const std::size_t gone = eraseTag(svg, id);
+        if (gone != std::string::npos && gone < at) at = gone;
+    }
+    std::string parts = "<path id=\"wire_$STAGE\" d=\"M" + fmt(cx) + "," + fmt(cy - 18) + " V" + fmt(cy + 18) + " M" + fmt(cx) + "," + fmt(cy) + " H" +
+                        fmt(cx + 18) + "\" fill=\"none\" stroke=\"" + kWireColour + "\" stroke-width=\"3.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>\n";
+    int n = 90;
+    for (const auto& [name, value, y0] : {std::tuple<const char*, std::string, double>{"RFT", pot.topValue, cy - 54}, {"RFB", pot.bottomValue, cy + 2}}) {
+        parts += "<rect id=\"res_$" + std::string(name) + "\" x=\"" + fmt(cx - 7) + "\" y=\"" + fmt(y0) + "\" width=\"14\" height=\"36\" rx=\"3\" fill=\"" + paint +
+                 "\" stroke=\"#5a4630\" stroke-width=\"1\"/>\n";
+        parts += "<path id=\"res_$" + std::string(name) + "_bands\" d=\"M" + fmt(cx - 7) + "," + fmt(y0 + 8) + " H" + fmt(cx + 7) + " M" + fmt(cx - 7) + "," +
+                 fmt(y0 + 14) + " H" + fmt(cx + 7) + " M" + fmt(cx - 7) + "," + fmt(y0 + 20) + " H" + fmt(cx + 7) +
+                 "\" fill=\"none\" stroke=\"#7a3b1f\" stroke-width=\"3\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>\n";
+        parts += "<ellipse id=\"valR_" + std::to_string(n++) + "_" + value + "@R:$" + name + "\" cx=\"" + fmt(cx - 12) + "\" cy=\"" + fmt(y0 + 20) +
+                 "\" rx=\"1\" ry=\"1\" fill=\"none\" stroke=\"none\"/>\n";
+    }
+    svg.insert(at, parts);
+    return svg;
+}
+
 class Sheet {
 public:
     explicit Sheet(std::string gradientPrefix) : prefix(std::move(gradientPrefix)) {}
@@ -895,7 +1047,7 @@ AmpDrawings buildDrawings(const AmpRecipe& recipe, const BlockCatalogue& catalog
         n.key = n.keyB = inst->instance + "_" + firstTube(def->fragment);
         n.slots = slots[inst];
         Tile t;
-        splitTile(substitute(def->tileSvg, n), what, t.defs, t.body);
+        splitTile(substitute(inst->fixedGain ? fixedTile(def->tileSvg, fixedGainPot(*def, what), what) : def->tileSvg, n), what, t.defs, t.body);
         t.width = tileWidth(def->tileSvg, what);
         t.stage = stage;
         t.rail = railStub(def->tileSvg, t.railX, t.railY);

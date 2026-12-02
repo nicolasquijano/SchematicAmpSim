@@ -32,6 +32,10 @@ namespace sas {
 struct BlockInstance {
     std::string instance, kind, variant;  // instance: "G1", "G2", "I1", "S1" ... never reused in a recipe
     int version = 1;
+    // Gain blocks only: the stage's gain pot is not a knob but two fixed resistors (`<instance>_RFT` above the wiper, `<instance>_RFB`
+    // below it) at the pot's default position, valued with the engine's taper (sas/preamp.h potTaper), as the pot plays there. The stage
+    // takes no knob slot (the next stage with a knob takes it). A recipe file writes "fixedGain": true only for such a stage.
+    bool fixedGain = false;
 };
 
 struct AmpRecipe {
@@ -54,12 +58,18 @@ struct AmpBuildResult {
 // no such block (nothing changes).
 bool removeBlock(AmpRecipe& recipe, const std::string& instance);
 
+// Drops the component edits of block `instance` (its partFactors "<instance>_..." and "T:<instance>_...") whose part or tube the built amp
+// `built` (the recipe as it is now) no longer has, e.g. the pot sections <instance>_VRT / _VRB once the stage is fixed, or its fixed
+// resistors once it is on a knob again. The edits of the other blocks, and those whose part is still there, stay.
+void dropVanishedEdits(AmpRecipe& recipe, const std::string& instance, const AmpBuildResult& built);
+
 // Preamp blocks are cut into stages after every gain block (unless `monolithic`: one preamp netlist, the reference for tests); the pi and
 // power blocks are the power amp's netlist. ok == false with a reason in `error` for a recipe that cannot be built.
 AmpBuildResult buildAmp(const AmpRecipe& recipe, const BlockCatalogue& catalogue, bool monolithic = false);
 
 // The plugin knob slots a built amp's gain pots play on, in signal order: the first gain pot on "volume", the second on "volume2" and so
-// on. A recipe with more gain pots than slots is refused. amp.json, the drawings and the validation's gain grid all take them from here.
+// on (a fixed stage has none and takes no slot). A recipe with more gain pots than slots is refused, and so is one with more than five
+// gain stages, fixed or not. amp.json, the drawings and the validation's gain grid all take them from here.
 const std::vector<std::string>& builtGainSlots();
 
 // loadAmpDef(result.ampJson, reader over result.files); throws std::runtime_error on a failed build.
@@ -73,7 +83,8 @@ struct AmpDrawings {
 // Each tile's `$` placeholders become what plugin/CircuitPage.cpp reads (see the comment above buildDrawings in amp_builder.cpp): part
 // and value anchor names as the builder renames them (`@R:$RA` -> `@R:G2_RA`), the stage of each wire and glow (the probe labels of the
 // built amp: INPUT, V<n> for the n-th gain block, OUT after the last one; PHASE, POWER, SPEAKER in the power amp), the tubes, and the
-// knobs on the slots the builder gives them (pot_volume ... pot_gain5 for the gain pots, see builtGainSlots; pot_bass...). The preamp
+// knobs on the slots the builder gives them (pot_volume ... pot_gain5 for the gain pots, see builtGainSlots; pot_bass...; a fixed stage
+// draws its two resistors <instance>_RFT / _RFB with their values where its knob would be, and has no pot_). The preamp
 // tiles go left to right behind the input jack, in rows of at most 1320 joined by a return wire, the last one ending in the arrow to the
 // power amp; the phase inverter and the power block likewise, ending at the speaker. Throws std::runtime_error for a block the catalogue
 // lacks or more gain pots than builtGainSlots.

@@ -134,6 +134,7 @@ std::string recipeToJson(const AmpRecipe& recipe) {
         o["kind"] = b.kind;
         o["variant"] = b.variant;
         o["version"] = b.version;
+        if (b.fixedGain) o["fixedGain"] = true;  // only for a fixed stage: a recipe without fixed stages is written as before
         blocks.push_back(std::move(o));
     }
     j["blocks"] = std::move(blocks);
@@ -174,6 +175,8 @@ std::optional<AmpRecipe> recipeFromJson(const std::string& text, std::string* er
             bi.kind = stringField(b, "kind");
             bi.variant = stringField(b, "variant");
             bi.version = intField(b, "version");
+            // Read tolerantly: missing (a recipe from before), not a bool, or on a block that is not a gain stage: a stage on a knob.
+            if (const auto f = b.find("fixedGain"); f != b.end() && f->is_boolean() && bi.kind == "gain") bi.fixedGain = f->get<bool>();
             if (!catalogue.find(bi.kind, bi.variant, bi.version))
                 return bad("block " + bi.instance + ": " + bi.kind + "/" + bi.variant + " version " + std::to_string(bi.version) +
                            " is not available");
