@@ -504,6 +504,13 @@ public:
     const sas::TunerFeed& tunerFeed() const { return tuner_; }
     // Average plate current of one output tube in mA (0 in the Lite / Eco modes).
     float idleMilliamps() const { return idleMa_.load(); }
+    // The quality an amp is played in: the chosen one, but a user amp (the Amp Builder's) plays Lite and Eco in Normal (its Lite constants
+    // are not fitted to it). The quality parameter keeps the choice.
+    static sas::Quality playedQuality(sas::Quality chosen, bool userAmp) {
+        return userAmp && (chosen == sas::Quality::Lite || chosen == sas::Quality::Eco) ? sas::Quality::Normal : chosen;
+    }
+    // The quality amp `instance` (0: lane A, 1: lane B) was last played in (for the tests).
+    sas::Quality playedQuality(int instance) const { return static_cast<sas::Quality>(playedQuality_[instance & 1].load()); }
     // The physical condition (tube, wear, unit) the "tube", "wear" and "unit" parameters ask for.
     sas::Condition wantedCondition(int instance = 0, bool withParts = true) const;
     // The user's edits of the components of an amp's preamp (the circuit page): a factor on the value of a resistor or capacitor by its name in the
@@ -744,6 +751,7 @@ private:
     std::atomic<float> meterMax_[kMaxMeters] = {};
     std::atomic<int> meterCount_{0};
     std::atomic<float> inputPeak_{0.0f}, outputPeak_{0.0f}, inputMax_{0.0f}, outputMax_{0.0f}, gateGain_{1.0f}, idleMa_{0.0f};
+    std::array<std::atomic<int>, 2> playedQuality_{};  // see playedQuality(int)
     std::vector<float> mono_;
     sas::ChainSettings settings_, settingsB_;
 

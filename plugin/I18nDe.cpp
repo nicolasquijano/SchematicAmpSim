@@ -886,6 +886,7 @@ const std::unordered_map<std::string, std::string>& germanTable() {
     {"My amps", "Meine Amps"},
     {"Could not load from My amps:", "Laden aus Meine Amps fehlgeschlagen:"},
     {"Could not read from My amps:", "In Meine Amps nicht lesbar:"},
+    {"Lite and Eco play user amps in Normal.", "Lite und Eco spielen eigene Amps in Normal."},
     };
     return table;
 }

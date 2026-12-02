@@ -236,6 +236,11 @@ public:
     void showModule(sas::SlotRef slot);  // opens a module of the rack page
     CircuitPage& circuitPage() { return *circuitPage_; }  // for the tests
     BuilderPage& builderPage() { return *builderPage_; }  // for the tests
+    AmpFace* ampFace() { return face_.get(); }  // for the tests: the amp's front (artwork, or drawn for a user amp), null when it has none
+    // Shows "Lite and Eco play user amps in Normal." under the quality while a user amp is chosen in Lite or Eco (the timer calls it; public
+    // for the tests).
+    void updateQualityNote();
+    const juce::Label& qualityNote() const { return qualityNote_; }
     void selectPage(int page) { setPage(page); }
     juce::StringArray pageNames() const { return {rackTab_.getButtonText(), tunerTab_.getButtonText(), circuitTab_.getButtonText(), builderTab_.getButtonText()}; }
     // The timer's 4 Hz part (public for the tests): shows the amp lane A selects, and shows a user amp again when the processor installed a
@@ -272,6 +277,7 @@ private:
     juce::String libraryChoiceNote_;         // why the last entry chosen did not load (shown for a few seconds)
     int libraryLook_ = 0;
     juce::Label libraryNote_;
+    juce::Label qualityNote_;  // see updateQualityNote
     juce::uint32 libraryNoteUntilMs_ = 0;
     void showLibraryNote(const juce::String& text);
     void updateLibraryNote();
@@ -349,7 +355,7 @@ private:
     std::vector<int> shown_;  // the rows of the amp list: an amp index that matches the search, or -(group + 1) for the header of a group (clean, crunch, high gain, bass, other)
     juce::ComboBox quality_, jack_, cab_, pickup_, tube_, noise_, unit_, tunerTuning_;
     juce::Label tunerTuningCaption_;
-    std::unique_ptr<AmpFace> face_;  // the amp's front, for amps that have a faceplate (replaces the generic knobs)
+    std::unique_ptr<AmpFace> face_;  // the amp's front: the artwork of a factory amp that has one, or the drawn face of a user amp (replaces the generic knobs)
     SwitchBox selBox_[6];  // the amp's own switches
     juce::Label selCaption_[6];
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> qualityAtt_, cabAtt_, pickupAtt_, noiseAtt_, unitAtt_, tunerTuningAtt_;

@@ -610,7 +610,8 @@ sas::ChainSettings SasProcessor::readSettings(bool irAvailable, int instance) {
     for (int e = 0; e < 5; ++e) s.geq[std::size_t(e)] = raw(ids::aeq[e]) / 10.0;
     s.inputDb = raw(ids::input);
     s.outputDb = raw(ids::output);
-    s.quality = static_cast<sas::Quality>(juce::jlimit(0, 4, int(raw(ids::quality) + 0.5)));
+    s.quality = playedQuality(static_cast<sas::Quality>(juce::jlimit(0, 4, int(raw(ids::quality) + 0.5))), isUserAmp(ampIndex));
+    playedQuality_[std::size_t(instance & 1)].store(int(s.quality));
     s.jack = def.preamp.jacks.empty() ? 0 : std::size_t(juce::jlimit(0, int(def.preamp.jacks.size()) - 1, int(raw(ids::jack) + 0.5)));
     const auto cab = static_cast<CabMode>(juce::jlimit(0, 4, int(raw(ids::cab) + 0.5)));
     // With no IR loaded the IR mode falls back to the cab filter instead of the raw amp.

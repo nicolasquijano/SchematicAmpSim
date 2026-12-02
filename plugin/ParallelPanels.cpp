@@ -48,6 +48,12 @@ AmpPanelB::AmpPanelB(SasProcessor& p)
     ampBox_.onChange = [this] { processor_.resetTubes(kInstance); processor_.applyDefaultAmpPreset(kInstance); };  // the new amp comes with its own tubes
     caption(*this, qualityCaption_, tr("QUALITY"));
     fillCombo(*this, quality_, p, ids::quality, kInstance, qualityAtt_);
+    qualityNote_.setText(tr("Lite and Eco play user amps in Normal."), juce::dontSendNotification);
+    qualityNote_.setFont(AmpLookAndFeel::font(10.5f));
+    qualityNote_.setJustificationType(juce::Justification::topLeft);
+    qualityNote_.setMinimumHorizontalScale(1.0f);
+    qualityNote_.setBorderSize({});
+    addChildComponent(qualityNote_);
     caption(*this, jackCaption_, tr("INPUT JACK"));
     addAndMakeVisible(jack_);
     wireIndex(jack_, p, pid(ids::jack, kInstance));
@@ -124,6 +130,10 @@ void AmpPanelB::rebuildForAmp() {
 
 void AmpPanelB::timerCallback() {
     if (processor_.selectedAmpIndex(kInstance) != shownAmp_) rebuildForAmp();
+    {
+        const auto chosen = static_cast<sas::Quality>(juce::jlimit(0, 4, int(processor_.apvts.getRawParameterValue(pid(ids::quality, kInstance))->load() + 0.5f)));
+        qualityNote_.setVisible(processor_.isUserAmp(shownAmp_) && SasProcessor::playedQuality(chosen, true) != chosen);
+    }
     if (shownAmp_ < 0) return;
     const auto& def = processor_.amps()[std::size_t(shownAmp_)];
     auto sync = [](juce::ComboBox& box, int now) {
@@ -155,6 +165,7 @@ void AmpPanelB::resized() {
         left.removeFromTop(4);
         jackCaption_.setBounds(left.removeFromTop(16));
         jack_.setBounds(left.removeFromTop(24));
+        qualityNote_.setBounds(left.removeFromTop(32).withTrimmedTop(4));  // (shown while a user amp is chosen in Lite or Eco)
         in.removeFromLeft(10);
         int selectors = 0;
         for (int i = 0; i < 6; ++i)

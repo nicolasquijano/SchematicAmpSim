@@ -886,6 +886,7 @@ const std::unordered_map<std::string, std::string>& russianTable() {
     {"My amps", "Мои усилители"},
     {"Could not load from My amps:", "Не удалось загрузить из «Моих усилителей»:"},
     {"Could not read from My amps:", "Не удалось прочитать в «Моих усилителях»:"},
+    {"Lite and Eco play user amps in Normal.", "В Lite и Eco пользовательские усилители играют в Normal."},
     };
     return table;
 }

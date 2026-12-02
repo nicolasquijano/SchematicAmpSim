@@ -105,6 +105,12 @@ SasEditor::SasEditor(SasProcessor& p)
     }
     styleCaption(ampCaption_, tr("AMP"));
     styleCaption(qualityCaption_, tr("QUALITY"));
+    qualityNote_.setText(tr("Lite and Eco play user amps in Normal."), juce::dontSendNotification);
+    qualityNote_.setFont(AmpLookAndFeel::font(10.5f));
+    qualityNote_.setJustificationType(juce::Justification::topLeft);
+    qualityNote_.setMinimumHorizontalScale(1.0f);
+    qualityNote_.setBorderSize({});
+    addChildComponent(qualityNote_);
     styleCaption(jackCaption_, tr("INPUT JACK"));
     styleCaption(cabCaption_, tr("SOURCE"));
     addAndMakeVisible(tunerDisplay_);
@@ -523,7 +529,7 @@ void SasEditor::styleCaption(juce::Label& l, const juce::String& text) {
 
 void SasEditor::applyTheme(const sas::AmpDef& def) {
     look_.setTheme(EditorTheme::from(def.theme));
-    for (auto* l : {&ampCaption_, &qualityCaption_, &jackCaption_, &cabCaption_, &pickupCaption_, &tubeCaption_, &noiseCaption_, &unitCaption_, &conditionNote_})
+    for (auto* l : {&ampCaption_, &qualityCaption_, &jackCaption_, &cabCaption_, &pickupCaption_, &tubeCaption_, &noiseCaption_, &unitCaption_, &conditionNote_, &qualityNote_})
         l->setColour(juce::Label::textColourId, look_.label());
     for (auto* l : {&nameA_, &nameB_, &blendNote_, &cabNote_, &namName_, &namNote_, &namCabName_}) l->setColour(juce::Label::textColourId, look_.label());
     sendLookAndFeelChange();
@@ -564,6 +570,14 @@ std::size_t SasEditor::userAmpLook(const sas::AmpDef& def) {
     return std::hash<std::string>{}(s);
 }
 
+void SasEditor::updateQualityNote() {
+    const auto chosen = static_cast<sas::Quality>(juce::jlimit(0, 4, int(processor_.apvts.getRawParameterValue(ids::quality)->load() + 0.5f)));
+    const bool show = processor_.isUserAmp(shownAmp_) && SasProcessor::playedQuality(chosen, true) != chosen;
+    if (show == qualityNote_.isVisible()) return;
+    qualityNote_.setVisible(show);
+    if (getWidth() > 0) resized();
+}
+
 void SasEditor::refreshBuilder() {
     const int amp = processor_.selectedAmpIndex();
     builderPage_->setSlot(processor_.isUserAmp(amp) ? amp - processor_.userSlotFirst() : -1);
@@ -585,7 +599,10 @@ void SasEditor::showAmp(int index) {
 
     ampKnobs_.clear();
     face_.reset();
-    if (AmpFace::available(def)) {
+    if (processor_.isUserAmp(index)) {  // no artwork: its front is drawn in its colour
+        face_ = AmpFace::drawn(processor_.apvts, def);
+        ampPanel_.addAndMakeVisible(*face_);
+    } else if (AmpFace::available(def)) {
         face_ = std::make_unique<AmpFace>(processor_.apvts, def);
         ampPanel_.addAndMakeVisible(*face_);
     }
@@ -625,6 +642,7 @@ void SasEditor::showAmp(int index) {
     ampPanel_.resized();
     updateKnobActivity();
     if (rackPage_) rackPage_->relayout();
+    updateQualityNote();
     if (getWidth() > 0) resized();  // the new name may need another split of the header
     repaint();
 }
@@ -730,6 +748,7 @@ void SasEditor::timerCallback() {
     if (++libraryLook_ % 4 == 0) checkLibrary();  // about once a second: a file copied in, edited or removed by hand
     updateCabMode();
     if (face_) face_->repaint();  // the jacks follow the parameter
+    updateQualityNote();
     refreshNam();
     refreshNamCab();
     const int jackNow = int(processor_.apvts.getRawParameterValue(ids::jack)->load() + 0.5f);
@@ -1038,7 +1057,8 @@ void SasEditor::resized() {
         ampCaption_.setVisible(false);  // the logo and the list say what this is
         ampSearch_.setBounds(col.removeFromTop(24));
         col.removeFromTop(4);
-        auto listArea = col.removeFromTop(std::max(5 * 26 + 14, col.getHeight() - 174));  // the room the controls below leave: it scrolls when the amps do not fit
+        const int noteRoom = qualityNote_.isVisible() ? 30 : 0;  // the note under the quality, while it shows
+        auto listArea = col.removeFromTop(std::max(5 * 26 + 14, col.getHeight() - 174 - noteRoom));  // the room the controls below leave: it scrolls when the amps do not fit
         if (libraryNote_.isVisible()) libraryNote_.setBounds(listArea.removeFromBottom(34).withTrimmedTop(2));  // why a My amps entry did not load, or which files cannot be used
         ampList_.setBounds(listArea);
         col.removeFromTop(gap);
@@ -1052,6 +1072,7 @@ void SasEditor::resized() {
         col.removeFromTop(4);
         qualityCaption_.setBounds(col.removeFromTop(16));
         quality_.setBounds(col.removeFromTop(24));
+        if (qualityNote_.isVisible()) qualityNote_.setBounds(col.removeFromTop(noteRoom).withTrimmedTop(3));
         col.removeFromTop(6);
         presets_.setBounds(col.removeFromTop(24));
     }
@@ -1127,7 +1148,7 @@ void SasEditor::resized() {
 }
 
 int SasEditor::ampTopHeight() const {
-    if (face_) return 300;
+    if (face_) return face_->isDrawn() ? 220 : 300;
     const bool grouped = shownAmp_ >= 0 && shownAmp_ < int(processor_.amps().size()) && !processor_.amps()[std::size_t(shownAmp_)].ui.empty() &&
                          !processor_.amps()[std::size_t(shownAmp_)].ui.front().group.empty();
     // The NAM loader's twelve knobs wrap into two rows of blocks.

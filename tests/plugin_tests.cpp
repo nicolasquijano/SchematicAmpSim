@@ -6130,3 +6130,170 @@ TEST_CASE("Update from library is disabled while My amps does not have the amp",
     CHECK_FALSE(page.updateEnabled());
     CHECK(sas::recipeToJson(*rig.p.userRecipe(0)) == sas::recipeToJson(r));
 }
+
+// ------------------------------------------------------------------ the generic face of a user amp, and its qualities
+
+namespace {
+
+// A one-stage version of the test recipe.
+sas::AmpRecipe oneStageUserRecipe(const std::string& name) {
+    sas::AmpRecipe r = twoStageUserRecipe(name);
+    r.blocks.erase(r.blocks.begin() + 2);  // G2
+    return r;
+}
+
+// Checks the generic face of the user amp the editor shows: one knob per `ui` entry, attached to its parameter, inside the face, apart from one
+// another, and every label wholly readable in its cell.
+void checkDrawnFace(SasProcessor& p, SasEditor& se, int amp) {
+    const sas::AmpDef& def = p.amps()[std::size_t(amp)];
+    AmpFace* face = se.ampFace();
+    REQUIRE(face != nullptr);
+    CHECK(face->isDrawn());
+    CHECK(face->isVisible());
+    CHECK(face->getWidth() > 300);
+    CHECK(face->nameText() == juce::String(def.name));
+    REQUIRE(face->knobCount() == int(def.ui.size()));
+    const auto inside = face->getLocalBounds();
+    CHECK(inside.contains(face->nameBounds()));
+    for (int i = 0; i < face->knobCount(); ++i) {
+        INFO("knob " << i << " (" << def.ui[std::size_t(i)].param << ")");
+        const auto k = face->knob(i).getBounds(), l = face->labelBounds(i);
+        CHECK(k.getWidth() >= 40);
+        CHECK(inside.contains(k));
+        CHECK(inside.contains(l));
+        CHECK_FALSE(k.intersects(l));
+        CHECK_FALSE(k.intersects(face->nameBounds()));
+        CHECK(face->labelTextWidth(i) <= float(l.getWidth()) + 0.5f);
+        CHECK(face->knobLabel(i).isNotEmpty());
+        for (int j = i + 1; j < face->knobCount(); ++j) {
+            CHECK_FALSE(k.intersects(face->knob(j).getBounds()));
+            CHECK_FALSE(l.intersects(face->labelBounds(j)));
+        }
+        // The knob moves the amp's parameter.
+        const auto* raw = p.apvts.getRawParameterValue(def.ui[std::size_t(i)].param);
+        face->knob(i).setValue(7.0, juce::sendNotificationSync);
+        CHECK(raw->load() == Catch::Approx(7.0f).margin(0.05f));
+        face->knob(i).setValue(3.0, juce::sendNotificationSync);
+        CHECK(raw->load() == Catch::Approx(3.0f).margin(0.05f));
+    }
+    // GAIN 1..5 say their number in every language.
+    if (def.ui.size() > 1 && def.ui[1].label == "GAIN 2") CHECK(face->knobLabel(1) == tr("GAIN") + " 2");
+}
+
+}  // namespace
+
+TEST_CASE("the editor builds and renders for a user amp", "[ui]") {
+    JuceInit init;
+    const auto before = i18n::active();
+    const char* dir = std::getenv("SAS_SCREENSHOT_DIR");  // set it to also write the pictures
+    SasProcessor p;
+    p.prepareToPlay(48000.0, 512);
+    p.setUserRecipe(0, oneStageUserRecipe("One Stage"));
+    p.setUserRecipe(1, fiveStageUserRecipe());
+    sas::AmpRecipe pale = oneStageUserRecipe("Pale Panel");
+    pale.colour = "#f2efe6";  // a light colour: the name and the labels turn dark to stay readable
+    p.setUserRecipe(2, pale);
+    for (int s = 0; s < 3; ++s) REQUIRE(waitForUserAmp(p, s, 300) == SasProcessor::UserAmpStatus::State::Ready);
+    for (int s = 0; s < 3; ++s) {
+        const int amp = p.userSlotFirst() + s;
+        setParam(p, ids::amp, float(amp));
+        for (auto lang : {i18n::Language::English, i18n::Language::German, i18n::Language::Russian, i18n::Language::Japanese}) {
+            i18n::useForSession(lang);
+            std::unique_ptr<juce::AudioProcessorEditor> ed(p.createEditor());
+            auto* se = dynamic_cast<SasEditor*>(ed.get());
+            REQUIRE(se != nullptr);
+            for (int width : {1000, 1400}) {
+                ed->setSize(width, 560);
+                INFO("slot " << s << ", language " << int(lang) << ", width " << width);
+                checkDrawnFace(p, *se, amp);
+                const auto img = ed->createComponentSnapshot(ed->getLocalBounds(), true, 1.0f);
+                CHECK(img.isValid());
+                if (dir && width == 1000) {
+                    juce::File(dir).createDirectory();
+                    juce::FileOutputStream out(juce::File(dir).getChildFile("userface_" + juce::String(s) + "_" + juce::String(int(lang)) + ".png"));
+                    if (out.openedOk()) { out.setPosition(0); out.truncate(); juce::PNGImageFormat().writeImageToStream(img, out); }
+                }
+            }
+            if (s == 2) CHECK(se->ampFace()->inkColour().getPerceivedBrightness() < 0.4f);  // dark ink on the pale panel
+            if (s == 0) CHECK(se->ampFace()->inkColour().getPerceivedBrightness() > 0.6f);  // light ink on the dark blue one
+        }
+    }
+    i18n::useForSession(before);
+    // A factory amp keeps its artwork face, or its knobs.
+    setParam(p, ids::amp, 0.0f);
+    std::unique_ptr<juce::AudioProcessorEditor> ed(p.createEditor());
+    auto* se = dynamic_cast<SasEditor*>(ed.get());
+    ed->setSize(1000, 560);
+    CHECK((se->ampFace() == nullptr || !se->ampFace()->isDrawn()));
+}
+
+TEST_CASE("Lite and Eco play in Normal for a user amp and say so", "[ui]") {
+    JuceInit init;
+    using Q = sas::Quality;
+    // Normal, High and Efficient are played as chosen; Lite and Eco are played in Normal, for a user amp only.
+    for (Q q : {Q::Normal, Q::High, Q::Efficient}) CHECK(SasProcessor::playedQuality(q, true) == q);
+    CHECK(SasProcessor::playedQuality(Q::Lite, true) == Q::Normal);
+    CHECK(SasProcessor::playedQuality(Q::Eco, true) == Q::Normal);
+    for (Q q : {Q::Normal, Q::High, Q::Lite, Q::Eco, Q::Efficient}) CHECK(SasProcessor::playedQuality(q, false) == q);
+
+    SasProcessor p;
+    p.prepareToPlay(48000.0, 512);
+    p.setUserRecipe(0, twoStageUserRecipe("Quality test"));
+    REQUIRE(waitForUserAmp(p, 0, 120) == SasProcessor::UserAmpStatus::State::Ready);
+    const int amp = p.userSlotFirst();
+    std::unique_ptr<juce::AudioProcessorEditor> ed(p.createEditor());
+    auto* se = dynamic_cast<SasEditor*>(ed.get());
+    REQUIRE(se != nullptr);
+    ed->setSize(1000, 560);
+
+    // A factory amp in Lite plays Lite, and the editor says nothing.
+    setParam(p, ids::quality, float(int(Q::Lite)));
+    REQUIRE(playUntilRunning(p, 0));
+    run(p, 20);
+    CHECK(p.playedQuality(0) == Q::Lite);
+    se->updateQualityNote();
+    CHECK_FALSE(se->qualityNote().isVisible());
+
+    // The user amp in Lite and in Eco: played in Normal (its power tubes draw plate current, which the Lite modes do not compute), with a note.
+    setParam(p, ids::amp, float(amp));
+    REQUIRE(playUntilRunning(p, amp));
+    se->refreshUserAmp();  // (the editor's timer follows the amp parameter)
+    for (Q q : {Q::Lite, Q::Eco}) {
+        INFO("quality " << int(q));
+        setParam(p, ids::quality, float(int(q)));
+        CHECK(finiteAndAudible(run(p, 40)));
+        CHECK(p.playedQuality(0) == Q::Normal);
+        CHECK(p.idleMilliamps() > 1.0f);
+        CHECK(int(p.apvts.getRawParameterValue(ids::quality)->load() + 0.5f) == int(q));  // the choice itself is kept
+        se->updateQualityNote();
+        CHECK(se->qualityNote().isVisible());
+        CHECK(se->qualityNote().getText() == tr("Lite and Eco play user amps in Normal."));
+        CHECK(se->qualityNote().getWidth() > 0);
+        CHECK(se->getLocalBounds().contains(se->qualityNote().getBounds()));
+        if (const char* dir = std::getenv("SAS_SCREENSHOT_DIR"); dir && q == Q::Lite) {
+            juce::File(dir).createDirectory();
+            juce::FileOutputStream out(juce::File(dir).getChildFile("quality_note.png"));
+            if (out.openedOk()) { out.setPosition(0); out.truncate(); juce::PNGImageFormat().writeImageToStream(ed->createComponentSnapshot(ed->getLocalBounds(), true, 1.0f), out); }
+        }
+    }
+    // Back in Normal or Efficient: no note.
+    for (Q q : {Q::Normal, Q::Efficient}) {
+        setParam(p, ids::quality, float(int(q)));
+        run(p, 4);
+        CHECK(p.playedQuality(0) == q);
+        se->updateQualityNote();
+        CHECK_FALSE(se->qualityNote().isVisible());
+    }
+}
+
+TEST_CASE("the quality note of user amps has a translation in every language", "[i18n]") {
+    JuceInit init;
+    const auto before = i18n::active();
+    for (auto lang : {i18n::Language::Spanish, i18n::Language::Portuguese, i18n::Language::Italian, i18n::Language::Chinese, i18n::Language::French,
+                      i18n::Language::German, i18n::Language::Japanese, i18n::Language::Russian, i18n::Language::Korean}) {
+        i18n::useForSession(lang);
+        INFO("language " << int(lang));
+        CHECK(tr("Lite and Eco play user amps in Normal.") != "Lite and Eco play user amps in Normal.");
+    }
+    i18n::useForSession(before);
+}
