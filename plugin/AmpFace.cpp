@@ -104,10 +104,7 @@ AmpFace::AmpFace(juce::AudioProcessorValueTreeState& apvts, const sas::AmpDef& d
         k->slider.setPopupDisplayEnabled(true, true, nullptr);
         k->attachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(apvts, u.param, k->slider);
         if (drawn_) {
-            // "GAIN 1" .. "GAIN 5": the word is translated, the number stays.
-            const juce::String label(u.label);
-            const juce::String number = label.fromLastOccurrenceOf(" ", false, false);
-            k->label = label.startsWith("GAIN ") && number.isNotEmpty() && number.containsOnly("0123456789") ? tr("GAIN") + " " + number : tr(label);
+            k->label = trKnobLabel(juce::String(u.label));  // "GAIN 1" .. "GAIN 5": the word is translated, the number stays
             k->group = juce::String(u.group);
             k->slider.setTitle(k->label);
             k->slider.setMouseDragSensitivity(160);

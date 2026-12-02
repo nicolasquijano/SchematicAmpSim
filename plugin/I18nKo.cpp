@@ -887,6 +887,7 @@ const std::unordered_map<std::string, std::string>& koreanTable() {
     {"Could not load from My amps:", "내 앰프에서 불러오지 못했습니다:"},
     {"Could not read from My amps:", "내 앰프에서 읽지 못한 파일:"},
     {"Lite and Eco play user amps in Normal.", "Lite와 Eco에서는 사용자 앰프가 Normal로 재생됩니다."},
+    {"The output tubes are set by the power block.", "출력관은 파워 블록이 정합니다."},
     };
     return table;
 }

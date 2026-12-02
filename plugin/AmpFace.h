@@ -34,6 +34,7 @@ public:
     juce::String nameText() const { return name_; }
     juce::Rectangle<int> nameBounds() const { return nameArea_; }
     juce::Colour inkColour() const { return ink_; }
+    juce::Colour panelColour() const { return colour_; }
 
 private:
     class KnobLook;

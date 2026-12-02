@@ -887,6 +887,7 @@ const std::unordered_map<std::string, std::string>& japaneseTable() {
     {"Could not load from My amps:", "マイアンプから読み込めませんでした:"},
     {"Could not read from My amps:", "マイアンプで読めないファイル:"},
     {"Lite and Eco play user amps in Normal.", "Lite と Eco ではユーザーアンプは Normal で鳴ります。"},
+    {"The output tubes are set by the power block.", "出力管はパワーブロックで決まります。"},
     };
     return table;
 }

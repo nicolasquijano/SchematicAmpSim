@@ -120,9 +120,13 @@ void AmpPanelB::rebuildForAmp() {
         for (std::size_t q = 0; q < sd.positions.size(); ++q) selBox_[i].addItem(tr(sd.positions[q].label), int(q) + 1);
         selCaption_[i].setText(tr(sd.label), juce::dontSendNotification);
     }
+    // A user amp's output tubes are its power block's (the tube parameter does not apply to it): only those, and the box is off.
+    const bool userAmp = processor_.isUserAmp(shownAmp_);
+    const std::size_t offered = userAmp ? std::min<std::size_t>(1, def.power.tubes.size()) : def.power.tubes.size();
     tube_.clear(juce::dontSendNotification);
-    for (std::size_t t = 0; t < def.power.tubes.size(); ++t) tube_.addItem(juce::String(def.power.tubes[t].name), int(t) + 1);
-    tube_.setEnabled(def.power.tubes.size() > 1);
+    for (std::size_t t = 0; t < offered; ++t) tube_.addItem(juce::String(def.power.tubes[t].name), int(t) + 1);
+    tube_.setEnabled(offered > 1);
+    tube_.setTooltip(userAmp ? tr("The output tubes are set by the power block.") : juce::String());
     bias_.setEnabled(def.power.bias.adjustable());
     bias_.setAlpha(def.power.bias.adjustable() ? 1.0f : 0.4f);
     resized();

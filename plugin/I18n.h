@@ -38,3 +38,10 @@ inline juce::StringArray trAll(const juce::StringArray& english) {
     for (const auto& s : english) out.add(tr(s));
     return out;
 }
+// A knob's caption from an amp's "ui": "GAIN 1" .. "GAIN 5" (a user amp's gain pots) translate the word and keep the number; any other
+// caption is tr().
+inline juce::String trKnobLabel(const juce::String& english) {
+    const auto number = english.fromLastOccurrenceOf(" ", false, false);
+    if (english.startsWith("GAIN ") && number.isNotEmpty() && number.containsOnly("0123456789")) return tr("GAIN") + " " + number;
+    return tr(english);
+}

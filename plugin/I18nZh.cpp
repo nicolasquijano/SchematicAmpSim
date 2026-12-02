@@ -887,6 +887,7 @@ const std::unordered_map<std::string, std::string>& chineseTable() {
     {"Could not load from My amps:", "无法从“我的音箱”载入："},
     {"Could not read from My amps:", "“我的音箱”中无法读取："},
     {"Lite and Eco play user amps in Normal.", "Lite 和 Eco 下，用户音箱按 Normal 播放。"},
+    {"The output tubes are set by the power block.", "输出管由功放模块决定。"},
     };
     return table;
 }

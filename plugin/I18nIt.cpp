@@ -887,6 +887,7 @@ const std::unordered_map<std::string, std::string>& italianTable() {
     {"Could not load from My amps:", "Impossibile caricare da I miei ampli:"},
     {"Could not read from My amps:", "Impossibile leggere da I miei ampli:"},
     {"Lite and Eco play user amps in Normal.", "Lite ed Eco suonano gli ampli utente in Normal."},
+    {"The output tubes are set by the power block.", "Le valvole finali sono fissate dal blocco di potenza."},
     };
     return table;
 }

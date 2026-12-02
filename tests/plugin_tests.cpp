@@ -6294,6 +6294,108 @@ TEST_CASE("the quality note of user amps has a translation in every language", "
         i18n::useForSession(lang);
         INFO("language " << int(lang));
         CHECK(tr("Lite and Eco play user amps in Normal.") != "Lite and Eco play user amps in Normal.");
+        CHECK(tr("The output tubes are set by the power block.") != "The output tubes are set by the power block.");
     }
+    i18n::useForSession(before);
+}
+
+TEST_CASE("the header shows a user amp's name readable whatever its colour", "[ui]") {
+    JuceInit init;
+    const char* dir = std::getenv("SAS_SCREENSHOT_DIR");  // set it to also write the pictures
+    SasProcessor p;
+    p.prepareToPlay(48000.0, 512);
+    const std::vector<std::string> colours{"#1a2a6c", "#f2efe6", "#c04020", "#0000ff"};  // dark blue, pale, a mid red, pure blue
+    for (std::size_t s = 0; s < colours.size(); ++s) {
+        sas::AmpRecipe r = oneStageUserRecipe("Colour " + std::to_string(s));
+        r.colour = colours[s];
+        p.setUserRecipe(int(s), r);
+    }
+    for (std::size_t s = 0; s < colours.size(); ++s) REQUIRE(waitForUserAmp(p, int(s), 120) == SasProcessor::UserAmpStatus::State::Ready);
+    for (std::size_t s = 0; s < colours.size(); ++s) {
+        INFO(colours[s]);
+        setParam(p, ids::amp, float(p.userSlotFirst() + int(s)));
+        std::unique_ptr<juce::AudioProcessorEditor> ed(p.createEditor());
+        auto* se = dynamic_cast<SasEditor*>(ed.get());
+        REQUIRE(se != nullptr);
+        ed->setSize(1000, 560);
+        CHECK(SasEditor::contrastRatio(se->titleColour(), se->headerBackground()) >= 4.5f);
+        // The face keeps the colour itself.
+        CHECK(se->ampFace()->panelColour() == juce::Colour::fromString("ff" + juce::String(colours[s]).substring(1)));
+        if (colours[s] == "#f2efe6") CHECK(se->titleColour() == juce::Colour(0xfff2efe6));  // already readable: unchanged
+        if (dir) {
+            juce::File(dir).createDirectory();
+            juce::FileOutputStream out(juce::File(dir).getChildFile("usertitle_" + juce::String(int(s)) + ".png"));
+            if (out.openedOk()) { out.setPosition(0); out.truncate(); juce::PNGImageFormat().writeImageToStream(ed->createComponentSnapshot(ed->getLocalBounds(), true, 1.0f), out); }
+        }
+    }
+    // A factory amp's theme is left alone.
+    setParam(p, ids::amp, 0.0f);
+    std::unique_ptr<juce::AudioProcessorEditor> ed(p.createEditor());
+    auto* se = dynamic_cast<SasEditor*>(ed.get());
+    CHECK(se->titleColour() == juce::Colour(0xff000000u | p.amps()[0].theme.accent));
+}
+
+TEST_CASE("a user amp's power tubes are its power block's: the box shows them and is off", "[ui]") {
+    JuceInit init;
+    SasProcessor p;
+    p.prepareToPlay(48000.0, 512);
+    sas::AmpRecipe r = oneStageUserRecipe("Six L Six");
+    r.blocks.back().variant = "6l6gcx4";
+    r.blocks.back().version = sas::embeddedBlocks().find("power", "6l6gcx4", 0)->version;
+    p.setUserRecipe(0, r);
+    REQUIRE(waitForUserAmp(p, 0, 120) == SasProcessor::UserAmpStatus::State::Ready);
+    setParam(p, ids::tube, 1.0f);  // EL34 picked on a factory amp: it does not apply to a user amp
+    setParam(p, ids::amp, float(p.userSlotFirst()));
+    std::unique_ptr<juce::AudioProcessorEditor> ed(p.createEditor());
+    auto* se = dynamic_cast<SasEditor*>(ed.get());
+    REQUIRE(se != nullptr);
+    ed->setSize(1000, 560);
+    auto& box = se->tubeBox();
+    CHECK(box.getNumItems() == 1);
+    CHECK(box.getText() == "6L6GC");
+    CHECK_FALSE(box.isEnabled());
+    CHECK(box.getTooltip() == tr("The output tubes are set by the power block."));
+    // A factory amp with several tubes offers them again.
+    int factory = -1;
+    for (int a = 0; a < p.userSlotFirst() && factory < 0; ++a)
+        if (p.amps()[std::size_t(a)].power.tubes.size() > 1) factory = a;
+    REQUIRE(factory >= 0);
+    setParam(p, ids::amp, float(factory));
+    se->refreshUserAmp();
+    CHECK(box.getNumItems() == int(p.amps()[std::size_t(factory)].power.tubes.size()));
+    CHECK(box.isEnabled());
+    CHECK(box.getTooltip().isEmpty());
+}
+
+namespace {
+void collectLabels(juce::Component& c, juce::StringArray& out) {
+    if (auto* l = dynamic_cast<juce::Label*>(&c)) out.add(l->getText());
+    for (auto* child : c.getChildren()) collectLabels(*child, out);
+}
+}  // namespace
+
+TEST_CASE("lane B shows a user amp's gain knobs translated, with their numbers", "[ui][i18n]") {
+    JuceInit init;
+    const auto before = i18n::active();
+    i18n::useForSession(i18n::Language::Spanish);
+    SasProcessor p;
+    p.prepareToPlay(48000.0, 512);
+    p.setUserRecipe(0, twoStageUserRecipe("Lane B"));
+    REQUIRE(waitForUserAmp(p, 0, 120) == SasProcessor::UserAmpStatus::State::Ready);
+    REQUIRE(addSecondAmp(p));
+    setParam(p, RackState::paramId(ids::amp, 1).toRawUTF8(), float(p.userSlotFirst()));
+    std::unique_ptr<juce::AudioProcessorEditor> ed(p.createEditor());
+    ed->setSize(1100, 900);
+    auto* page = findRackPage(*ed);
+    REQUIRE(page != nullptr);
+    page->rebuild();
+    auto* select = findById(*ed, "amp_b_select");
+    REQUIRE(select != nullptr);
+    juce::StringArray labels;
+    collectLabels(*select->getParentComponent(), labels);
+    INFO(labels.joinIntoString(" | "));
+    CHECK(labels.contains("GANANCIA 1"));
+    CHECK(labels.contains("GANANCIA 2"));
+    CHECK_FALSE(labels.contains("GAIN 2"));
     i18n::useForSession(before);
 }

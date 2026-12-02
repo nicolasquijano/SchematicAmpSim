@@ -241,6 +241,11 @@ public:
     // for the tests).
     void updateQualityNote();
     const juce::Label& qualityNote() const { return qualityNote_; }
+    juce::Colour titleColour() const { return look_.accent(); }  // for the tests: the colour of the amp's name in the header
+    juce::Colour headerBackground() const { return look_.background(); }
+    juce::ComboBox& tubeBox() { return tube_; }  // for the tests: POWER TUBES of the amp condition
+    static float contrastRatio(juce::Colour a, juce::Colour b);   // WCAG contrast ratio, 1 to 21
+    static juce::Colour readableOn(juce::Colour colour, juce::Colour background);  // `colour`, lightened until its contrast is at least 4.5
     void selectPage(int page) { setPage(page); }
     juce::StringArray pageNames() const { return {rackTab_.getButtonText(), tunerTab_.getButtonText(), circuitTab_.getButtonText(), builderTab_.getButtonText()}; }
     // The timer's 4 Hz part (public for the tests): shows the amp lane A selects, and shows a user amp again when the processor installed a

@@ -527,8 +527,29 @@ void SasEditor::styleCaption(juce::Label& l, const juce::String& text) {
     addAndMakeVisible(l);
 }
 
+float SasEditor::contrastRatio(juce::Colour a, juce::Colour b) {
+    // WCAG: (L1 + 0.05) / (L2 + 0.05) on the relative luminances, the lighter one on top.
+    auto luminance = [](juce::Colour c) {
+        auto lin = [](float v) { return v <= 0.03928f ? v / 12.92f : std::pow((v + 0.055f) / 1.055f, 2.4f); };
+        return 0.2126f * lin(c.getFloatRed()) + 0.7152f * lin(c.getFloatGreen()) + 0.0722f * lin(c.getFloatBlue());
+    };
+    const float la = luminance(a), lb = luminance(b);
+    return (std::max(la, lb) + 0.05f) / (std::min(la, lb) + 0.05f);
+}
+
+juce::Colour SasEditor::readableOn(juce::Colour colour, juce::Colour background) {
+    // Lightened toward white (the editor's backgrounds are dark) in small steps until it reads: the hue stays.
+    constexpr float kMinContrast = 4.5f;
+    for (int i = 0; i < 40 && contrastRatio(colour, background) < kMinContrast; ++i) colour = colour.interpolatedWith(juce::Colours::white, 0.08f);
+    return colour;
+}
+
 void SasEditor::applyTheme(const sas::AmpDef& def) {
-    look_.setTheme(EditorTheme::from(def.theme));
+    auto theme = EditorTheme::from(def.theme);
+    // A user amp's accent is the colour its player chose for the panel, which can be as dark as the header: the editor (the amp's name, the
+    // arcs, the tabs) uses it lightened until it reads on the background. The drawn face keeps the colour itself.
+    if (processor_.isUserAmp(shownAmp_)) theme.accent = readableOn(theme.accent, theme.background);
+    look_.setTheme(theme);
     for (auto* l : {&ampCaption_, &qualityCaption_, &jackCaption_, &cabCaption_, &pickupCaption_, &tubeCaption_, &noiseCaption_, &unitCaption_, &conditionNote_, &qualityNote_})
         l->setColour(juce::Label::textColourId, look_.label());
     for (auto* l : {&nameA_, &nameB_, &blendNote_, &cabNote_, &namName_, &namNote_, &namCabName_}) l->setColour(juce::Label::textColourId, look_.label());
@@ -627,10 +648,14 @@ void SasEditor::showAmp(int index) {
         const int now = int(processor_.apvts.getRawParameterValue(ids::sel[i])->load() + 0.5f);
         selBox_[i].setSelectedItemIndex(juce::jlimit(0, int(sd.positions.size()) - 1, now), juce::dontSendNotification);
     }
+    // A user amp's output tubes are its power block's (the tube parameter does not apply to it): only those, and the box is off.
+    const bool userAmp = processor_.isUserAmp(index);
+    const std::size_t offered = userAmp ? std::min<std::size_t>(1, def.power.tubes.size()) : def.power.tubes.size();
     tube_.clear(juce::dontSendNotification);
-    for (std::size_t t = 0; t < def.power.tubes.size(); ++t) tube_.addItem(juce::String(def.power.tubes[t].name), int(t) + 1);
-    tube_.setSelectedItemIndex(processor_.wantedCondition().tube, juce::dontSendNotification);
-    tube_.setEnabled(def.power.tubes.size() > 1);
+    for (std::size_t t = 0; t < offered; ++t) tube_.addItem(juce::String(def.power.tubes[t].name), int(t) + 1);
+    tube_.setSelectedItemIndex(userAmp ? 0 : processor_.wantedCondition().tube, juce::dontSendNotification);
+    tube_.setEnabled(offered > 1);
+    tube_.setTooltip(userAmp ? tr("The output tubes are set by the power block.") : juce::String());
     bias_.setEnabled(def.power.bias.adjustable());
     bias_.setAlpha(def.power.bias.adjustable() ? 1.0f : 0.4f);
     vibrato_.setVisible(def.preamp.vibrato.present);
