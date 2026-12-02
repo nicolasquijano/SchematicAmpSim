@@ -893,6 +893,11 @@ const std::unordered_map<std::string, std::string>& russianTable() {
     {"Remove this amp from the project? Its changes here are lost; My amps is not changed.", "Убрать этот усилитель из проекта? Изменения, сделанные здесь, пропадут; «Мои усилители» не меняются."},
     {"Not loaded from the preset (every user amp slot is in use):", "Не загружено из пресета (все ячейки пользовательских усилителей заняты):"},
     {"Could not read from the preset:", "Не удалось прочитать в пресете:"},
+    {"Gain knob", "Ручка усиления"},
+    {"Knob", "Ручка"},
+    {"Fixed", "Фикс."},
+    {"The stage's gain is a knob of the amp.", "Усиление каскада — ручка усилителя."},
+    {"The stage's gain is fixed: two resistors where the knob's default is (one knob less).", "Усиление каскада фиксировано: два резистора на месте положения ручки по умолчанию (на одну ручку меньше)."},
     };
     return table;
 }

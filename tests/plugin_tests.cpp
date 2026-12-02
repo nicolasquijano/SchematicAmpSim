@@ -5426,6 +5426,97 @@ TEST_CASE("a variant swap on the Builder page keeps the edits of the parts the n
     CHECK(r.partFactors.size() == 3);
 }
 
+TEST_CASE("a gain stage is switched between a knob and fixed on the Builder page; a new stage comes fixed", "[ui]") {
+    JuceInit init;
+    BuilderRig rig;
+    sas::AmpRecipe recipe = twoStageUserRecipe("Fixed");
+    recipe.partFactors = {{"G2_RK", 0.5}, {"G2_VRT", 2.0}, {"G1_RK", 1.5}};
+    rig.show(1, recipe);
+    auto& page = rig.se->builderPage();
+    // No toggle until a gain card is selected; none on the other cards.
+    CHECK_FALSE(page.gainKnobToggleVisible());
+    page.clickCard(3);  // the stack
+    CHECK_FALSE(page.gainKnobToggleVisible());
+    page.clickCard(2);  // G2
+    REQUIRE(page.gainKnobToggleVisible());
+    CHECK(page.gainKnobShown());  // "Knob"
+    CHECK_FALSE(page.cardFixed(2));
+    page.clickGainKnob(false);  // "Fixed"
+    auto r = *rig.p.userRecipe(1);
+    CHECK(r.blocks[2].fixedGain);
+    CHECK_FALSE(r.blocks[1].fixedGain);
+    CHECK(page.cardFixed(2));
+    CHECK_FALSE(page.gainKnobShown());
+    CHECK(page.selectedCard() == 2);
+    // The edits of the parts that went with the pot are dropped, the others kept.
+    CHECK(r.partFactors == std::map<std::string, double>{{"G2_RK", 0.5}, {"G1_RK", 1.5}});
+    // An edit of the fixed resistors goes when the knob comes back.
+    rig.p.setPartFactor(rig.p.userSlotFirst() + 1, "G2_RFT", 0.8);
+    page.refresh();
+    page.clickGainKnob(true);
+    r = *rig.p.userRecipe(1);
+    CHECK_FALSE(r.blocks[2].fixedGain);
+    CHECK(r.partFactors == std::map<std::string, double>{{"G2_RK", 0.5}, {"G1_RK", 1.5}});
+    // "+" adds a fixed stage; the stage count limit is the same.
+    page.clickAdd(2);
+    r = *rig.p.userRecipe(1);
+    REQUIRE(r.blocks.size() == 8);
+    CHECK(r.blocks[3].kind == "gain");
+    CHECK(r.blocks[3].fixedGain);
+    CHECK(page.cardFixed(3));
+    page.clickAdd(3);
+    page.clickAdd(3);
+    REQUIRE(gainCount(*rig.p.userRecipe(1)) == 5);
+    for (int i = 0; i < page.cardCount(); ++i) CHECK_FALSE(page.addVisible(i));
+    // Five stages with two knobs: the amp has volume and volume2 only.
+    const auto def = sas::loadBuiltAmp(sas::buildAmp(*rig.p.userRecipe(1), sas::embeddedBlocks()));
+    std::vector<std::string> gains;
+    for (const auto& k : def.preamp.knobs)
+        for (const auto& slot : sas::builtGainSlots())
+            if (k.name == slot) gains.push_back(slot);
+    CHECK(gains == std::vector<std::string>{"volume", "volume2"});
+}
+
+TEST_CASE("the Circuit page edits a fixed stage's resistors like any part", "[ui]") {
+    JuceInit init;
+    SasProcessor p;
+    sas::AmpRecipe r = twoStageUserRecipe("Fixed on the page");
+    r.blocks[2].fixedGain = true;  // G2
+    readySlot(p, 4, r);
+    std::unique_ptr<juce::AudioProcessorEditor> ed(p.createEditor());
+    auto* se = dynamic_cast<SasEditor*>(ed.get());
+    REQUIRE(se != nullptr);
+    ed->setSize(1000, 560);
+    se->selectPage(2);
+    auto& page = se->circuitPage();
+    int top = -1, bottom = -1;
+    for (int i = 0; i < page.editableCount(); ++i) {
+        CHECK(page.editableName(i) != "G2_VRT");
+        if (page.editableName(i) == "G2_RFT") top = i;
+        if (page.editableName(i) == "G2_RFB") bottom = i;
+    }
+    REQUIRE(top >= 0);
+    REQUIRE(bottom >= 0);
+    CHECK(page.editableText(top).endsWith("k"));
+    const juce::String before = page.editableText(bottom);
+    page.editValue(bottom, 1);  // a step up: the page shows it at once (it goes to the amp a moment later)
+    CHECK(page.editableText(bottom) != before);
+    CHECK(page.userEdit("G2_RFB") == CircuitPage::UserEdit::Checking);
+}
+
+TEST_CASE("a new amp's first stage has a knob", "[ui]") {
+    JuceInit init;
+    BuilderRig rig;
+    rig.se->selectPage(3);
+    auto& page = rig.se->builderPage();
+    page.setSlot(-1);
+    page.refresh();
+    page.clickNewAmp();
+    const auto r = rig.p.userRecipe(0);
+    REQUIRE(r.has_value());
+    for (const auto& b : r->blocks) CHECK_FALSE(b.fixedGain);
+}
+
 TEST_CASE("the Builder page creates a new amp in the first empty slot", "[ui]") {
     JuceInit init;
     const auto before = i18n::active();
@@ -5538,6 +5629,24 @@ TEST_CASE("the Builder page can be rendered to a picture", "[.screenshots]") {
             rig.se->builderPage().refresh();
             rig.se->builderPage().clickCard(int(r.blocks.size()) - 1);
             save(*rig.ed, "builder_5_" + suffix + ".png");
+        }
+        {  // Task 14: five stages with one gain knob (the second to fifth fixed), a fixed stage selected; then its Circuit page
+            BuilderRig rig;
+            sas::AmpRecipe r = twoStageUserRecipe("One knob");
+            r.blocks.insert(r.blocks.begin() + 3, {{"G3", "gain", "hot", 1}, {"G4", "gain", "diodes", 1}, {"G5", "gain", "normal", 1}});
+            r.blocks[std::size_t(r.blocks.size()) - 4].variant = "fender";
+            for (auto& b : r.blocks) b.fixedGain = b.kind == "gain" && b.instance != "G1";
+            r.nextInstance = 6;
+            rig.show(3, r);
+            waitForUserAmp(rig.p, 3, 120);
+            rig.se->refreshUserAmp();
+            rig.se->builderPage().refresh();
+            rig.se->builderPage().clickCard(3);
+            save(*rig.ed, "builder_1knob_" + suffix + ".png");
+            rig.se->selectPage(2);
+            save(*rig.ed, "builder_1knob_circuit_" + suffix + ".png");
+            rig.ed->setSize(1600, 1000);
+            save(*rig.ed, "builder_1knob_circuit_big_" + suffix + ".png");
         }
         {  // refused: the breaking edit of the five-stage amp tests
             BuilderRig rig;
@@ -6796,6 +6905,24 @@ TEST_CASE("the new texts of the Builder page and the preset notes have a transla
     const juce::StringArray keys{"Remove from project", "Empties this user slot: the amp and its changes leave the project. My amps is not changed.",
                                  "Remove this amp from the project? Its changes here are lost; My amps is not changed.", "Remove",
                                  "Not loaded from the preset (every user amp slot is in use):", "Could not read from the preset:"};
+    const auto builder = BuilderPage::strings();
+    for (const auto& k : keys) CHECK(builder.contains(k));
+    for (auto lang : {i18n::Language::Spanish, i18n::Language::Portuguese, i18n::Language::Italian, i18n::Language::Chinese, i18n::Language::French,
+                      i18n::Language::German, i18n::Language::Japanese, i18n::Language::Russian, i18n::Language::Korean}) {
+        i18n::useForSession(lang);
+        for (const auto& k : keys) {
+            INFO("language " << int(lang) << ": " << k);
+            CHECK(tr(k) != k);
+        }
+    }
+    i18n::useForSession(before);
+}
+
+TEST_CASE("the gain knob toggle of the Builder page has a translation in every language", "[i18n]") {
+    JuceInit init;
+    const auto before = i18n::active();
+    const juce::StringArray keys{"Gain knob", "Knob", "Fixed", "The stage's gain is a knob of the amp.",
+                                 "The stage's gain is fixed: two resistors where the knob's default is (one knob less)."};
     const auto builder = BuilderPage::strings();
     for (const auto& k : keys) CHECK(builder.contains(k));
     for (auto lang : {i18n::Language::Spanish, i18n::Language::Portuguese, i18n::Language::Italian, i18n::Language::Chinese, i18n::Language::French,

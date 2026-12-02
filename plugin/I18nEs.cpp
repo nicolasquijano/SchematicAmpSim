@@ -894,6 +894,11 @@ const std::unordered_map<std::string, std::string>& spanishTable() {
     {"Remove this amp from the project? Its changes here are lost; My amps is not changed.", "¿Quitar este amp del proyecto? Se pierden los cambios hechos acá; Mis amps no cambia."},
     {"Not loaded from the preset (every user amp slot is in use):", "No se cargó del preset (todos los lugares para amps de usuario están ocupados):"},
     {"Could not read from the preset:", "No se pudo leer del preset:"},
+    {"Gain knob", "Perilla de ganancia"},
+    {"Knob", "Perilla"},
+    {"Fixed", "Fija"},
+    {"The stage's gain is a knob of the amp.", "La ganancia de la etapa es una perilla del amp."},
+    {"The stage's gain is fixed: two resistors where the knob's default is (one knob less).", "La ganancia de la etapa es fija: dos resistencias donde está la posición por defecto de la perilla (una perilla menos)."},
     };
     return table;
 }

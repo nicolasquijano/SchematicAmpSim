@@ -893,6 +893,11 @@ const std::unordered_map<std::string, std::string>& koreanTable() {
     {"Remove this amp from the project? Its changes here are lost; My amps is not changed.", "이 앰프를 프로젝트에서 제거할까요? 여기서 한 변경 사항은 사라집니다. 내 앰프는 바뀌지 않습니다."},
     {"Not loaded from the preset (every user amp slot is in use):", "프리셋에서 불러오지 못했습니다 (사용자 앰프 슬롯이 모두 사용 중):"},
     {"Could not read from the preset:", "프리셋에서 읽지 못한 항목:"},
+    {"Gain knob", "게인 노브"},
+    {"Knob", "노브"},
+    {"Fixed", "고정"},
+    {"The stage's gain is a knob of the amp.", "이 단의 게인은 앰프의 노브입니다."},
+    {"The stage's gain is fixed: two resistors where the knob's default is (one knob less).", "이 단의 게인은 고정입니다: 노브 기본 위치에 해당하는 저항 두 개 (노브가 하나 줄어듭니다)."},
     };
     return table;
 }

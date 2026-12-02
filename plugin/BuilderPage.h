@@ -1,8 +1,9 @@
 #pragma once
 // The Builder page (docs/superpowers/specs/2026-11-30-amp-builder-design.md, "Plugin side"): the recipe of the user slot selected in lane A as
 // a row of block cards in signal order (the kind and the variant of each). A click on a card lists the variants of its kind under the row; a
-// click on one swaps the block. A "+" after a gain card adds a gain stage there (five at most), a "+ Follower" before the tone stack adds a
-// cathode follower, and the selected gain stage (not the first) or follower can be removed. The name and the colour of the amp are edited
+// click on one swaps the block. A "+" after a gain card adds a gain stage there (five at most; it comes fixed: no knob of its own), a
+// "+ Follower" before the tone stack adds a cathode follower, and the selected gain stage (not the first) or follower can be removed. A
+// selected gain stage has a "Gain knob" toggle (Knob / Fixed); a fixed stage's card has a small resistor in its corner. The name and the colour of the amp are edited
 // above the row. Every change goes to the processor at once (setUserRecipe): it is built and validated in the background and the amp plays
 // as soon as a version passes (the status line says where it stands), so there is no separate "Test" step. A change the builder refuses
 // outright (a sixth gain pot) is shown in the status line and the slot is left alone.
@@ -62,6 +63,12 @@ public:
     void clickAdd(int card);                            // a normal gain stage right after that card
     void clickRemove(int card);
     void clickFollower();                               // adds the cathode follower before the stack, or removes it
+    // The "Gain knob" toggle of a selected gain card: "Knob" (the stage's gain is a knob of the amp) or "Fixed" (two resistors at the knob's
+    // default, BlockInstance::fixedGain). A change goes through apply(); the edits of the parts that went are dropped (dropVanishedEdits).
+    bool gainKnobToggleVisible() const { return knobOn_.isVisible(); }
+    bool gainKnobShown() const { return knobOn_.getToggleState(); }  // the toggle's state: true = "Knob"
+    bool cardFixed(int i) const;                                        // a fixed gain stage (its card shows a small marker)
+    void clickGainKnob(bool knob);
     void clickNewAmp();
     void setName(const juce::String& name);
     void clickColour(int i);
@@ -143,7 +150,8 @@ private:
     void updateRemoveFromProject();  // shown for a slot that holds an amp (or unreadable text); off while a save check runs
     std::function<UserAmpStatus(const sas::AmpRecipe&)> fullCheck_;
 
-    juce::Label nameCaption_, colourCaption_, panelCaption_, status_, emptyNote_;
+    juce::Label nameCaption_, colourCaption_, panelCaption_, status_, emptyNote_, knobCaption_;
+    juce::TextButton knobOn_, knobFixed_;  // the "Gain knob" toggle of a selected gain card
     juce::TextEditor name_;
     std::vector<std::unique_ptr<Swatch>> swatches_;
     std::vector<std::unique_ptr<Card>> cards_;

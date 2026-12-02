@@ -893,6 +893,11 @@ const std::unordered_map<std::string, std::string>& japaneseTable() {
     {"Remove this amp from the project? Its changes here are lost; My amps is not changed.", "このアンプをプロジェクトから削除しますか？ここでの変更は失われます。マイアンプは変わりません。"},
     {"Not loaded from the preset (every user amp slot is in use):", "プリセットから読み込まれませんでした（ユーザーアンプのスロットがすべて使用中）："},
     {"Could not read from the preset:", "プリセットで読めないもの："},
+    {"Gain knob", "ゲインノブ"},
+    {"Knob", "ノブ"},
+    {"Fixed", "固定"},
+    {"The stage's gain is a knob of the amp.", "この段のゲインはアンプのノブです。"},
+    {"The stage's gain is fixed: two resistors where the knob's default is (one knob less).", "この段のゲインは固定です：ノブのデフォルト位置に相当する2本の抵抗（ノブが1つ減ります）。"},
     };
     return table;
 }

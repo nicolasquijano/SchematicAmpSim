@@ -893,6 +893,11 @@ const std::unordered_map<std::string, std::string>& chineseTable() {
     {"Remove this amp from the project? Its changes here are lost; My amps is not changed.", "要从项目中移除这个音箱吗？在这里做的改动会丢失；“我的音箱”不变。"},
     {"Not loaded from the preset (every user amp slot is in use):", "未从预设载入（所有用户音箱槽位都已占用）："},
     {"Could not read from the preset:", "预设中无法读取："},
+    {"Gain knob", "增益旋钮"},
+    {"Knob", "旋钮"},
+    {"Fixed", "固定"},
+    {"The stage's gain is a knob of the amp.", "该级的增益是音箱上的一个旋钮。"},
+    {"The stage's gain is fixed: two resistors where the knob's default is (one knob less).", "该级的增益是固定的：在旋钮默认位置处的两个电阻（少一个旋钮）。"},
     };
     return table;
 }

@@ -893,6 +893,11 @@ const std::unordered_map<std::string, std::string>& italianTable() {
     {"Remove this amp from the project? Its changes here are lost; My amps is not changed.", "Rimuovere questo ampli dal progetto? Le modifiche fatte qui vanno perse; I miei ampli non cambia."},
     {"Not loaded from the preset (every user amp slot is in use):", "Non caricato dal preset (tutti gli slot degli ampli utente sono occupati):"},
     {"Could not read from the preset:", "Impossibile leggere dal preset:"},
+    {"Gain knob", "Potenziometro del gain"},
+    {"Knob", "Potenziometro"},
+    {"Fixed", "Fisso"},
+    {"The stage's gain is a knob of the amp.", "Il gain dello stadio è un potenziometro dell'ampli."},
+    {"The stage's gain is fixed: two resistors where the knob's default is (one knob less).", "Il gain dello stadio è fisso: due resistenze dove sta la posizione predefinita del potenziometro (un potenziometro in meno)."},
     };
     return table;
 }

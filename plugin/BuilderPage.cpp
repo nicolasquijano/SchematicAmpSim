@@ -17,7 +17,7 @@ namespace {
 
 const char* const kChecking = "Checking for the library\xe2\x80\xa6";
 
-constexpr int kMaxGainStages = 5;  // builtGainSlots(): the builder refuses a sixth gain pot
+constexpr int kMaxGainStages = 5;  // builtGainSlots(): the builder refuses a sixth gain stage, fixed or not
 const juce::Colour kReady{0xff7fc06a};
 const juce::Colour kRefused{0xffe0584a};
 
@@ -35,7 +35,7 @@ bool sameRecipe(const std::optional<sas::AmpRecipe>& a, const std::optional<sas:
         return false;
     for (std::size_t i = 0; i < a->blocks.size(); ++i) {
         const auto &x = a->blocks[i], &y = b->blocks[i];
-        if (x.instance != y.instance || x.kind != y.kind || x.variant != y.variant || x.version != y.version) return false;
+        if (x.instance != y.instance || x.kind != y.kind || x.variant != y.variant || x.version != y.version || x.fixedGain != y.fixedGain) return false;
     }
     return true;
 }
@@ -67,13 +67,15 @@ void styleCaption(juce::Label& l) {
 
 }  // namespace
 
-// A block of the recipe: its kind on top in the accent colour, its variant under it.
+// A block of the recipe: its kind on top in the accent colour, its variant under it; a fixed gain stage has a small resistor in its corner.
 class BuilderPage::Card final : public juce::Component {
 public:
-    Card(const AmpLookAndFeel& look, juce::String title, juce::String variant) : look_(look), title_(std::move(title)), variant_(std::move(variant)) {
-        setTitle(title_ + ": " + variant_);
+    Card(const AmpLookAndFeel& look, juce::String title, juce::String variant, bool fixed)
+        : look_(look), title_(std::move(title)), variant_(std::move(variant)), fixed_(fixed) {
+        setTitle(title_ + ": " + variant_ + (fixed_ ? " (" + tr("Fixed") + ")" : juce::String()));
         setRepaintsOnMouseActivity(true);
     }
+    bool fixed() const { return fixed_; }
     void setSelected(bool s) {
         if (selected_ != s) {
             selected_ = s;
@@ -90,6 +92,14 @@ public:
         }
         g.setColour(selected_ ? readable(look_.accent()) : look_.panelEdge().brighter(0.2f));
         g.drawRoundedRectangle(b, 7.0f, selected_ ? 1.6f : 1.0f);
+        if (fixed_) {  // a resistor where a knob would be: leads, a body, three bands
+            const float x = b.getRight() - 25.0f, y = b.getY() + 9.0f;
+            g.setColour(look_.label().withAlpha(0.8f));
+            g.drawLine(x, y, x + 4.0f, y, 1.2f);
+            g.drawLine(x + 16.0f, y, x + 20.0f, y, 1.2f);
+            g.drawRoundedRectangle(x + 4.0f, y - 3.0f, 12.0f, 6.0f, 1.5f, 1.1f);
+            for (float bx : {7.5f, 10.0f, 12.5f}) g.drawLine(x + bx, y - 2.5f, x + bx, y + 2.5f, 1.0f);
+        }
         auto r = getLocalBounds().reduced(6, 5);
         g.setColour(readable(look_.accent()));
         g.setFont(AmpLookAndFeel::font(12.0f, true));
@@ -106,6 +116,7 @@ public:
 private:
     const AmpLookAndFeel& look_;
     juce::String title_, variant_;
+    bool fixed_ = false;
     bool selected_ = false;
 };
 
@@ -160,7 +171,9 @@ juce::StringArray BuilderPage::strings() {
                         "Save as new", "Cancel", "Update",
                         "The version in My amps replaces this amp in the project: the changes made here are lost.", "Remove from project",
                         "Empties this user slot: the amp and its changes leave the project. My amps is not changed.",
-                        "Remove this amp from the project? Its changes here are lost; My amps is not changed.", "Remove"};
+                        "Remove this amp from the project? Its changes here are lost; My amps is not changed.", "Remove", "Gain knob", "Knob",
+                        "Fixed", "The stage's gain is a knob of the amp.",
+                        "The stage's gain is fixed: two resistors where the knob's default is (one knob less)."};
     s.addArray(UserAmpLibraryUi::strings());  // the editor's My amps rows
     for (const char* kind : {"input", "gain", "follower", "stack", "master", "pi"})  // the power sections' labels are tube counts and names
         for (const auto* v : sas::embeddedBlocks().variants(kind)) s.addIfNotAlreadyThere(juce::String(v->label));
@@ -228,6 +241,19 @@ BuilderPage::BuilderPage(SasProcessor& processor, const AmpLookAndFeel& look) : 
     removeFromProject_.setTooltip(tr("Empties this user slot: the amp and its changes leave the project. My amps is not changed."));
     removeFromProject_.onClick = [this] { clickRemoveFromProject(); };  // asks first: the page is rebuilt only after the answer
     for (auto* b : {&follower_, &remove_, &save_, &update_, &newAmp_, &removeFromProject_}) addChildComponent(*b);
+    // The gain knob toggle: two buttons, the state's one lit. A click rebuilds the cards but not these buttons: it runs at once.
+    knobCaption_.setText(tr("Gain knob").toUpperCase(), juce::dontSendNotification);
+    styleCaption(knobCaption_);
+    addChildComponent(knobCaption_);
+    knobOn_.setButtonText(tr("Knob"));
+    knobFixed_.setButtonText(tr("Fixed"));
+    knobOn_.setTooltip(tr("The stage's gain is a knob of the amp."));
+    knobFixed_.setTooltip(tr("The stage's gain is fixed: two resistors where the knob's default is (one knob less)."));
+    knobOn_.setConnectedEdges(juce::Button::ConnectedOnRight);
+    knobFixed_.setConnectedEdges(juce::Button::ConnectedOnLeft);
+    knobOn_.onClick = [this] { clickGainKnob(true); };
+    knobFixed_.onClick = [this] { clickGainKnob(false); };
+    for (auto* b : {&knobOn_, &knobFixed_}) addChildComponent(*b);
     restyle();
     rebuild();
 }
@@ -245,7 +271,8 @@ BuilderPage::~BuilderPage() = default;
 void BuilderPage::lookAndFeelChanged() { restyle(); }
 
 void BuilderPage::restyle() {
-    for (auto* l : {&nameCaption_, &colourCaption_, &panelCaption_, &emptyNote_}) l->setColour(juce::Label::textColourId, look_.label());
+    for (auto* l : {&nameCaption_, &colourCaption_, &panelCaption_, &emptyNote_, &knobCaption_}) l->setColour(juce::Label::textColourId, look_.label());
+    for (auto* b : {&knobOn_, &knobFixed_}) b->setColour(juce::TextButton::textColourOnId, readable(look_.accent()));
     name_.setColour(juce::TextEditor::backgroundColourId, look_.background().darker(0.25f));
     name_.setColour(juce::TextEditor::textColourId, look_.text());
     name_.setColour(juce::TextEditor::outlineColourId, look_.panelEdge());
@@ -607,12 +634,34 @@ void BuilderPage::clickAdd(int card) {
     sas::AmpRecipe next = *recipe_;
     const auto* v = sas::embeddedBlocks().find("gain", "normal", 0);
     if (v == nullptr) return;
-    const sas::BlockInstance added{"G" + std::to_string(next.nextInstance++), "gain", "normal", v->version};
+    // Fixed, as most stages of a real amp are (one gain knob is the usual): the player can give it a knob with the toggle.
+    const sas::BlockInstance added{"G" + std::to_string(next.nextInstance++), "gain", "normal", v->version, true};
     next.blocks.insert(next.blocks.begin() + card + 1, added);
     if (apply(next)) {
         selected_ = card + 1;
         rebuild();
     }
+}
+
+bool BuilderPage::cardFixed(int i) const {
+    return recipe_ && i >= 0 && i < cardCount() && recipe_->blocks[std::size_t(i)].kind == "gain" && recipe_->blocks[std::size_t(i)].fixedGain;
+}
+
+void BuilderPage::clickGainKnob(bool knob) {
+    if (!recipe_ || selected_ < 0 || selected_ >= cardCount()) return;
+    const auto& b = recipe_->blocks[std::size_t(selected_)];
+    if (b.kind != "gain" || b.fixedGain == !knob) return;
+    sas::AmpRecipe next = *recipe_;
+    next.blocks[std::size_t(selected_)].fixedGain = !knob;
+    // The stage's edits of the parts that are gone (the pot's sections, or the fixed resistors) are dropped; the others stay.
+    const auto built = sas::buildAmp(next, sas::embeddedBlocks());
+    if (!built.ok) {
+        localError_ = juce::String(built.error);
+        updateStatus();
+        return;
+    }
+    sas::dropVanishedEdits(next, b.instance, built);
+    apply(next);
 }
 
 void BuilderPage::clickRemove(int card) {
@@ -762,6 +811,10 @@ void BuilderPage::rebuild() {
     chipIds_.clear();
     follower_.setVisible(false);
     remove_.setVisible(false);
+    const bool gainSelected = has && selected_ >= 0 && selected_ < cardCount() && recipe_->blocks[std::size_t(selected_)].kind == "gain";
+    for (juce::Component* c : std::initializer_list<juce::Component*>{&knobCaption_, &knobOn_, &knobFixed_}) c->setVisible(gainSelected);
+    knobOn_.setToggleState(gainSelected && !cardFixed(selected_), juce::dontSendNotification);
+    knobFixed_.setToggleState(gainSelected && cardFixed(selected_), juce::dontSendNotification);
     if (has) {
         if (!name_.hasKeyboardFocus(true)) name_.setText(juce::String::fromUTF8(recipe_->name.c_str()), juce::dontSendNotification);
         for (int i = 0; i < colours().size(); ++i) swatches_[std::size_t(i)]->setChosen(recipe_->colour == colours()[i].toStdString());
@@ -773,7 +826,7 @@ void BuilderPage::rebuild() {
             };
         };
         for (int i = 0; i < cardCount(); ++i) {
-            auto card = std::make_unique<Card>(look_, kindTitle(i), cardVariant(i));
+            auto card = std::make_unique<Card>(look_, kindTitle(i), cardVariant(i), cardFixed(i));
             card->setSelected(i == selected_);
             card->onClick = later([i](BuilderPage& p) { p.clickCard(i); });  // it rebuilds the cards: after the card's own mouse handler
             addAndMakeVisible(*card);
@@ -891,7 +944,23 @@ void BuilderPage::resized() {
     // The variants of the selected card.
     panelArea_ = area;
     auto inner = area.reduced(12, 10);
-    panelCaption_.setBounds(inner.removeFromTop(18));
+    // The caption row: the caption on the left; on the right "Remove" and, for a gain stage, the gain knob toggle before it (in the row
+    // the caption leaves free, so the panel needs no row of its own for them).
+    const bool rowButtons = knobOn_.isVisible() || remove_.isVisible();
+    auto head = inner.removeFromTop(rowButtons ? 28 : 18);
+    if (remove_.isVisible()) {
+        const int w = remove_.getBestWidthForHeight(28) + 22;
+        remove_.setBounds(head.removeFromRight(w));
+        head.removeFromRight(24);
+    }
+    if (knobOn_.isVisible()) {
+        for (auto* b : {&knobFixed_, &knobOn_}) b->setBounds(head.removeFromRight(std::max(64, b->getBestWidthForHeight(28) + 22)));
+        juce::GlyphArrangement ga;
+        ga.addLineOfText(juce::Font(AmpLookAndFeel::font(10.5f, true, 0.12f)), knobCaption_.getText(), 0.0f, 0.0f);
+        knobCaption_.setBounds(head.removeFromRight(int(std::ceil(ga.getBoundingBox(0, -1, true).getWidth())) + 12));
+        head.removeFromRight(12);
+    }
+    panelCaption_.setBounds(head);
     inner.removeFromTop(6);
     int cx = inner.getX(), cy = inner.getY();
     for (auto& chip : chips_) {
@@ -902,10 +971,6 @@ void BuilderPage::resized() {
         }
         chip->setBounds(cx, cy, std::min(w, inner.getWidth()), 28);
         cx += w + 8;
-    }
-    if (remove_.isVisible()) {
-        const int w = remove_.getBestWidthForHeight(28) + 22;
-        remove_.setBounds(inner.getX(), cy + (chips_.empty() ? 0 : 44), w, 28);
     }
 }
 
