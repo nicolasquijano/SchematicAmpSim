@@ -186,6 +186,7 @@ void SasProcessor::parameterChanged(const juce::String& id, float) {
 }
 
 void SasProcessor::handleAsyncUpdate() {
+    takeFinishedUserAmps();
     for (int c = 0; c < 2; ++c)
         if (alignDirty_[c].exchange(false)) applyImpulseResponses(c);
     const unsigned dirty = multiDirty_.exchange(0u);

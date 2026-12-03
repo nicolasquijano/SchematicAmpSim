@@ -1,0 +1,19 @@
+* A Baxandall-type bass / treble stack: channel 1 of the Ampeg SVT (amps/svt_bass300): C7 100n in, R220A 220k to the top of the bass
+* pot (1M log, C001A 1n across its top half, C01A 10n across its bottom half, R22KA 22k to ground), C47PA 470p to the top of the
+* treble pot (1M log, C47NA 4n7 from its bottom to ground), R26 120k between the two wipers; the output is the top of the treble pot.
+* The SVT's values, tapers and pot wiring. It has no middle control. Departure from the brief: the Jazz Clean 120 (JC-120) stack is a
+* Fender-type treble / middle / bass network (that is what the fender variant is), so the Baxandall comes from the SVT.
+*@knob {"role":"treble","default":0.5,"pot":{"type":"wiper","top":"$VRTB","bottom":"$VRTT","total":1e6,"taper":"log"}}
+*@knob {"role":"bass","default":0.5,"pot":{"type":"wiper","top":"$VRBT","bottom":"$VRBB","total":1e6,"taper":"log"}}
+C $C7 in $a 100n
+R $R220A $a $bb 220k
+R $VRBT $bb $w5 1
+R $VRBB $w5 $d 1
+C $C001A $bb $w5 1n
+C $C01A $w5 $d 10n
+R $R22KA $d 0 22k
+C $C47PA $a out 470p
+R $VRTT out $w6 1
+R $VRTB $w6 $b6 1
+C $C47NA $b6 0 4n7
+R $R26 $w5 $w6 120k

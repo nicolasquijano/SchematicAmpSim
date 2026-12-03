@@ -1,5 +1,7 @@
 #include "ProcessorCommon.h"
 
+#include "sas/amp_library.h"
+
 // ------------------------------------------------------------------ state
 
 // Slot A keeps the property names of the first versions ("irData" / "irName"), so older projects still load.
@@ -41,8 +43,8 @@ void SasProcessor::getStateInformation(juce::MemoryBlock& dest) {
     {
         const juce::ScopedLock lock(partsLock_);
         juce::ValueTree node("PARTS");
-        for (std::size_t i = 0; i < defs_.size(); ++i) {
-            if (parts_[i].empty()) continue;
+        for (std::size_t i = 0; i < parts_.size(); ++i) {  // a user slot's edits are in its recipe (USERAMPS)
+            if (parts_[i].empty() || isUserAmp(int(i))) continue;
             juce::ValueTree amp("AMP");
             amp.setProperty("id", juce::String(defs_[i].id), nullptr);
             for (const auto& [name, f] : parts_[i]) {
@@ -52,6 +54,39 @@ void SasProcessor::getStateInformation(juce::MemoryBlock& dest) {
                 amp.appendChild(part, nullptr);
             }
             node.appendChild(amp, nullptr);
+        }
+        if (node.getNumChildren() > 0) state.appendChild(node, nullptr);
+    }
+    // The user slots: the project rebuilds its amps from them, with or without the library file. A SLOT holds the last recipe that passed
+    // ("recipe") with what its validation measured ("outputDb", "fullScales"), so it plays again as soon as the project opens, and the newest
+    // recipe ("newest") when it is another one (still building, or failed). A slot this build could not read is written back as it came.
+    while (state.getChildWithName("USERAMPS").isValid()) state.removeChild(state.getChildWithName("USERAMPS"), nullptr);
+    {
+        juce::ValueTree node("USERAMPS");
+        for (int s = 0; s < kUserSlots; ++s) {
+            if (const auto kept = userAmps_->unreadableText(s); !kept.empty()) {
+                if (const auto xml = juce::parseXML(juce::String(kept))) node.appendChild(juce::ValueTree::fromXml(*xml), nullptr);
+                continue;
+            }
+            const auto passing = userAmps_->passing(s);
+            const auto newest = userRecipe(s);
+            if (!passing && !newest) continue;
+            juce::ValueTree slot("SLOT");
+            slot.setProperty("n", s, nullptr);
+            std::string passingJson;
+            if (passing) {
+                passingJson = sas::recipeToJson(passing->recipe);
+                juce::StringArray scales;
+                for (double v : passing->probeFullScales) scales.add(juce::String(v, 10));
+                slot.setProperty("recipe", juce::String(passingJson), nullptr);
+                slot.setProperty("outputDb", juce::String(passing->outputDb, 10), nullptr);
+                slot.setProperty("fullScales", scales.joinIntoString(" "), nullptr);
+            }
+            if (newest) {
+                const std::string newestJson = sas::recipeToJson(*newest);
+                if (newestJson != passingJson) slot.setProperty("newest", juce::String(newestJson), nullptr);
+            }
+            node.appendChild(slot, nullptr);
         }
         if (node.getNumChildren() > 0) state.appendChild(node, nullptr);
     }
@@ -93,12 +128,181 @@ void SasProcessor::getStateInformation(juce::MemoryBlock& dest) {
     if (auto xml = state.createXml()) copyXmlToBinary(*xml, dest);
 }
 
-void SasProcessor::setStateInformation(const void* data, int size) {
+// A SLOT node (see getStateInformation), read and checked. Its last passing recipe is built here (buildPassed), with the measurements stored
+// with it; measurements that are not usable numbers (not finite, or a meter scale that is not positive) are not trusted: that recipe is
+// then validated again in the background, as a newest one would be. A slot that cannot be read gets `problem` ("User amp <s+1> ...").
+SasProcessor::SlotRead SasProcessor::readUserSlot(const juce::ValueTree& slot, int s) {
+    SlotRead out;
+    auto read = [&](const char* key) -> std::optional<sas::AmpRecipe> {
+        std::string error;
+        auto r = sas::recipeFromJson(slot[key].toString().toStdString(), &error);
+        if (!r && out.problem.empty()) out.problem = "User amp " + std::to_string(s + 1) + " cannot be read: " + error;
+        return r;
+    };
+    if (slot.hasProperty("recipe")) {
+        if (auto r = read("recipe")) {
+            // A number as written (a "inf" or "nan" reads as not a number, so it is caught below; JUCE reads the rest whatever the locale).
+            const auto number = [](const juce::String& t) {
+                return t.containsIgnoreCase("inf") || t.containsIgnoreCase("nan") ? std::numeric_limits<double>::quiet_NaN() : t.getDoubleValue();
+            };
+            UserAmps::Passing p{std::move(*r), number(slot["outputDb"].toString()), {}};
+            bool usable = std::isfinite(p.outputDb);
+            for (const auto& v : juce::StringArray::fromTokens(slot["fullScales"].toString(), " ", "")) {
+                p.probeFullScales.push_back(number(v));
+                usable = usable && std::isfinite(p.probeFullScales.back()) && p.probeFullScales.back() > 0.0;
+            }
+            if (usable) out.passing = std::move(p);
+            else out.newest = std::move(p.recipe);  // validated again (a newest recipe stored with it replaces this below)
+        }
+    }
+    if (slot.hasProperty("newest"))
+        if (auto r = read("newest")) out.newest = std::move(r);
+    if (out.problem.empty() && !out.passing && !out.newest) out.problem = "User amp " + std::to_string(s + 1) + " holds no recipe";
+    if (out.problem.empty() && out.passing) {
+        try {
+            out.def = UserAmps::buildPassed(*out.passing);
+        } catch (const std::exception& e) {
+            out.problem = "User amp " + std::to_string(s + 1) + " cannot be built: " + e.what();
+        }
+    }
+    return out;
+}
+
+void SasProcessor::putUserSlot(int s, SlotRead read) {
+    // The same as what the slot holds: nothing to do (a host may send the same state more than once).
+    const auto heldPassing = userAmps_->passing(s);
+    const auto heldNewest = userRecipe(s);
+    const auto json = [](const std::optional<sas::AmpRecipe>& r) { return r ? sas::recipeToJson(*r) : std::string(); };
+    const auto& passing = read.passing;
+    const std::string wantedNewest = json(read.newest ? read.newest : (passing ? std::optional(passing->recipe) : std::nullopt));
+    if (userAmps_->unreadableText(s).empty() &&
+        json(heldPassing ? std::optional(heldPassing->recipe) : std::nullopt) == json(passing ? std::optional(passing->recipe) : std::nullopt) &&
+        json(heldNewest) == wantedNewest)
+        return;
+    userAmps_->restore(s, passing, read.newest);
+    installUserAmp(s, read.def ? std::move(*read.def) : UserAmps::emptySlotDef(s),
+                   passing ? passing->recipe.partFactors : std::map<std::string, double>{});
+}
+
+// Each slot from its SLOT node; a slot that has none (or an older project, which has no USERAMPS node) is emptied: a project is restored as it
+// was saved. The last recipe that passed is built here, before setStateInformation returns, and plays at once with the measurements stored
+// with it (no validation, no message thread needed: an offline render that starts right away hears it); a different newest recipe is
+// validated in the background as setUserRecipe does. A slot the same as the one held is left alone. A slot that cannot be read opens empty
+// and Failed, its text kept for the next save.
+void SasProcessor::restoreUserAmps(const juce::ValueTree& tree) {
+    std::array<juce::ValueTree, kUserSlots> nodes;
+    if (const auto node = tree.getChildWithName("USERAMPS"); node.isValid())
+        for (const auto slot : node)
+            if (const int s = int(slot["n"]); s >= 0 && s < kUserSlots) nodes[std::size_t(s)] = slot;
+    for (int s = 0; s < kUserSlots; ++s) {
+        const auto& slot = nodes[std::size_t(s)];
+        if (!slot.isValid()) {
+            clearUserSlot(s);
+            continue;
+        }
+        SlotRead read = readUserSlot(slot, s);
+        if (!read.problem.empty()) {
+            userAmps_->keepUnreadable(s, read.problem, slot.toXmlString(juce::XmlElement::TextFormat().singleLine()).toStdString());
+            installUserAmp(s, UserAmps::emptySlotDef(s), {});
+            continue;
+        }
+        putUserSlot(s, std::move(read));
+    }
+}
+
+// A preset's user slots: the slots it does not carry are left as they are. Each one it carries goes where My amps would put it (the slot
+// holding the same amp id, else the first free slot: no recipe and not unreadable); with none free, or when it cannot be read, it is not
+// loaded and `skipped` says so.
+std::array<int, UserAmps::kSlots> SasProcessor::placePresetUserAmps(const juce::ValueTree& tree, PresetUserAmps* skipped) {
+    std::array<int, kUserSlots> landed;
+    landed.fill(-1);
+    std::array<bool, kUserSlots> taken{};  // filled by this preset already
+    const auto node = tree.getChildWithName("USERAMPS");
+    if (!node.isValid()) return landed;
+    for (const auto slot : node) {
+        const int from = int(slot["n"]);
+        if (from < 0 || from >= kUserSlots) continue;
+        SlotRead read = readUserSlot(slot, from);
+        if (!read.problem.empty()) {
+            if (skipped) skipped->unreadable.push_back(read.problem);
+            continue;
+        }
+        const sas::AmpRecipe& recipe = read.newest ? *read.newest : read.passing->recipe;
+        int target = -1;
+        for (int s = 0; s < kUserSlots && target < 0; ++s) {
+            const auto held = userRecipe(s);
+            if (!taken[std::size_t(s)] && held && held->id == recipe.id) target = s;
+        }
+        for (int s = 0; s < kUserSlots && target < 0; ++s)
+            if (!taken[std::size_t(s)] && userSlotFree(s)) target = s;
+        if (target < 0) {
+            if (skipped) skipped->noSlot.push_back(recipe.name);
+            continue;
+        }
+        taken[std::size_t(target)] = true;
+        landed[std::size_t(from)] = target;
+        putUserSlot(target, std::move(read));
+    }
+    return landed;
+}
+
+// The second amp's gain pots 3 to 5 (clean_gain__2, gain4__2, gain5__2) came after 0.9.0-beta: until then a lane-B amp played those knobs at
+// its own circuit default. A project older than them sets each one to that default (the amp's ui knob, 0..1, times 10, as readSettings reads
+// it back) so it sounds as it did; when the amp has no such knob, to the parameter's default, whatever the running instance had.
+// `saved` is the project as read (replaceState adds the missing parameters to the tree it is given, so that one cannot tell).
+void SasProcessor::restoreLaneBGainPots(const juce::XmlElement& saved) {
+    const int amp = int(apvts.getRawParameterValue(RackState::paramId(ids::amp, 1))->load() + 0.5f);
+    const sas::AmpDef def = ampDef(juce::jlimit(0, int(amps().size()) - 1, amp));
+    for (const char* base : {ids::cleanGain, ids::gain4, ids::gain5}) {
+        const juce::String id = RackState::paramId(base, 1);
+        bool present = false;
+        for (const auto* e : saved.getChildWithTagNameIterator("PARAM")) present = present || e->getStringAttribute("id") == id;
+        if (present) continue;  // saved by a version that has it
+        auto* param = apvts.getParameter(id);
+        if (param == nullptr) continue;
+        float plain = param->convertFrom0to1(param->getDefaultValue());
+        for (const auto& u : def.ui) {
+            if (u.param != base) continue;
+            if (!u.knob.empty()) plain = float(10.0 * def.preamp.knobs[def.knobIndex(u.knob)].def);
+            else if (!u.powerKnob.empty()) plain = float(10.0 * def.power.knobs[def.powerKnobIndex(u.powerKnob)].def);
+        }
+        param->setValueNotifyingHost(param->convertTo0to1(plain));
+    }
+}
+
+void SasProcessor::setStateInformation(const void* data, int size) { restoreState(data, size, false, nullptr); }
+
+// A project (the host's setStateInformation) or a preset (loadPreset): the same, but for the user slots (see loadPreset).
+void SasProcessor::restoreState(const void* data, int size, bool preset, PresetUserAmps* skipped) {
     std::unique_ptr<juce::XmlElement> xml(getXmlFromBinary(data, size));
     if (!xml || !xml->hasTagName(apvts.state.getType())) return;
     const auto tree = juce::ValueTree::fromXml(*xml);
+    // The amp of each lane before: a lane whose preset amp is a user amp that was not loaded keeps it.
+    std::array<float, 2> ampBefore{};
+    for (int inst = 0; inst < 2; ++inst)
+        if (auto* v = apvts.getRawParameterValue(RackState::paramId(ids::amp, inst))) ampBefore[std::size_t(inst)] = v->load();
     apvts.replaceState(tree);
     restoreParts(tree);
+    if (!preset) {
+        restoreUserAmps(tree);
+    } else {
+        const auto landed = placePresetUserAmps(tree, skipped);
+        for (int inst = 0; inst < 2; ++inst) {
+            auto* param = apvts.getParameter(RackState::paramId(ids::amp, inst));
+            if (param == nullptr) continue;
+            const int amp = int(param->convertFrom0to1(param->getValue()) + 0.5f);
+            if (!isUserAmp(amp)) continue;
+            const int from = amp - kUserSlotFirst;
+            const int to = landed[std::size_t(from)];
+            bool carried = false;
+            if (const auto node = tree.getChildWithName("USERAMPS"); node.isValid())
+                for (const auto slot : node) carried = carried || int(slot["n"]) == from;
+            if (!carried) continue;  // the preset named a slot it does not hold: it stays as the preset says
+            const float wanted = to >= 0 ? float(kUserSlotFirst + to) : ampBefore[std::size_t(inst)];
+            if (int(wanted + 0.5f) != amp) param->setValueNotifyingHost(param->convertTo0to1(wanted));
+        }
+    }
+    restoreLaneBGainPots(*xml);
     // A state from before the rack has no order: it comes from the old parameters.
     if (const auto rack = tree.getChildWithName("RACK"); rack.isValid()) rackOrder_ = RackState::fromTree(rack);
     else rackOrder_ = RackState::fromLegacy(apvts, tree.hasProperty("namPedalData"));
@@ -433,12 +637,12 @@ bool SasProcessor::savePreset(const juce::File& file) {
     return file.replaceWithText(xml->toString());
 }
 
-bool SasProcessor::loadPreset(const juce::File& file) {
+bool SasProcessor::loadPreset(const juce::File& file, PresetUserAmps* skipped) {
     const std::unique_ptr<juce::XmlElement> xml(juce::XmlDocument::parse(file));
     if (!xml || !xml->hasTagName(apvts.state.getType())) return false;
     juce::MemoryBlock state;
     copyXmlToBinary(*xml, state);
-    setStateInformation(state.getData(), int(state.getSize()));
+    restoreState(state.getData(), int(state.getSize()), true, skipped);
     return true;
 }
 

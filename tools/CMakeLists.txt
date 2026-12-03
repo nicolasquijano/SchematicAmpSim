@@ -15,12 +15,14 @@ add_executable(sas_profile EXCLUDE_FROM_ALL bench.cpp
   ${_sas_engine_sources}
   ${CMAKE_BINARY_DIR}/engine/compressor_net.cpp
   ${CMAKE_BINARY_DIR}/amps/embedded_amp_files.cpp
-  ${CMAKE_SOURCE_DIR}/amps/embedded_amps.cpp)
+  ${CMAKE_SOURCE_DIR}/amps/embedded_amps.cpp
+  ${CMAKE_BINARY_DIR}/blocks/embedded_block_files.cpp
+  ${CMAKE_SOURCE_DIR}/blocks/embedded_blocks.cpp)
 target_compile_definitions(sas_profile PRIVATE SAS_PROFILE NAM_SAMPLE_FLOAT NAM_ENABLE_A2_FAST NOMINMAX WIN32_LEAN_AND_MEAN)
 # The engine sources include the NAM loader, so the profile build needs the NAM headers and objects too.
 target_include_directories(sas_profile SYSTEM PRIVATE "${nam_SOURCE_DIR}" "${nam_SOURCE_DIR}/Dependencies/eigen" "${nam_SOURCE_DIR}/Dependencies/nlohmann")
 target_sources(sas_profile PRIVATE $<TARGET_OBJECTS:sas_nam_core>)
-target_include_directories(sas_profile PRIVATE ${CMAKE_SOURCE_DIR}/engine/include ${CMAKE_SOURCE_DIR}/amps/include ${CMAKE_BINARY_DIR}/generated)
+target_include_directories(sas_profile PRIVATE ${CMAKE_SOURCE_DIR}/engine/include ${CMAKE_SOURCE_DIR}/amps/include ${CMAKE_SOURCE_DIR}/blocks/include ${CMAKE_BINARY_DIR}/generated)
 target_compile_features(sas_profile PRIVATE cxx_std_20)
 target_link_libraries(sas_profile PRIVATE nlohmann_json::nlohmann_json)
 
@@ -114,3 +116,7 @@ target_link_libraries(sas_noise_check PRIVATE sas_engine sas_amps)
 # Command line over the engine (list amps, render a recording through one setting, measure): used by the MCP server in tools/mcp.
 add_executable(sas_cli sas_cli.cpp)
 target_link_libraries(sas_cli PRIVATE sas_engine sas_amps)
+
+# An amp built from catalogue blocks (blocks/): build result, stages, solver costs, plate DC and a short run (Newton failures, level).
+add_executable(sas_amp_build_check amp_build_check.cpp)
+target_link_libraries(sas_amp_build_check PRIVATE sas_engine)

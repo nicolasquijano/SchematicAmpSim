@@ -1,0 +1,9 @@
+{
+  "label": "Normal gain stage",
+  "version": 1,
+  "in": "in",
+  "out": "out",
+  "knobs": ["gain"],
+  "supply_ma": 0.9,
+  "input_load": "load.net"
+}

@@ -1,0 +1,4 @@
+* Low input jack, the two-jack Marshall divider: the 1M leak and the two 68k (-6 dB, 34k source).
+R $R1 in 0 1M
+R $R2 in out 68k
+R $R3 out 0 68k

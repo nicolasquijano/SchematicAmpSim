@@ -1,0 +1,9 @@
+{
+  "label": "Cathode follower",
+  "version": 1,
+  "in": "in",
+  "out": "out",
+  "knobs": [],
+  "supply_ma": 2.1,
+  "input_load": "load.net"
+}

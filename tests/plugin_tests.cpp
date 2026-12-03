@@ -6,6 +6,7 @@
 #include <set>
 #include <string>
 #include <cstdlib>
+#include <thread>
 
 #include <juce_audio_formats/juce_audio_formats.h>
 
@@ -15,9 +16,15 @@
 #include "FxPresets.h"
 #include "I18n.h"
 #include "CircuitPage.h"
+#include "BuilderPage.h"
+#include "ParallelPanels.h"
 #include "sas/embedded_amps.h"
 #include "UiSettings.h"
 #include "ModuleUnit.h"
+#include "UserAmps.h"
+#include "sas/amp_builder.h"
+#include "sas/amp_library.h"
+#include "sas/amp_validate.h"
 
 using sas::ModuleType;
 
@@ -2254,6 +2261,10 @@ TEST_CASE("latency follows the active modules and not their order", "[rack]") {
 // ---------------------------------------------------------------- modular rack: the page
 
 #include "ModuleUnit.h"
+#include "UserAmps.h"
+#include "sas/amp_builder.h"
+#include "sas/amp_library.h"
+#include "sas/amp_validate.h"
 #include "RackPage.h"
 
 TEST_CASE("the rack page lists the modules in order and follows add, move and remove", "[rack]") {
@@ -2344,7 +2355,7 @@ TEST_CASE("the editor has the Rack and Tuner pages, and the amp's condition live
     auto* ed = dynamic_cast<SasEditor*>(base.get());
     REQUIRE(ed != nullptr);
     base->setSize(1100, 700);
-    CHECK(ed->pageNames() == juce::StringArray{"Rack", "Tuner", "Circuit"});
+    CHECK(ed->pageNames() == juce::StringArray{"Rack", "Tuner", "Circuit", "Builder"});
     for (const char* id : {"cond_tube", "cond_bias", "cond_sag", "cond_wear", "cond_unit", "cond_noise"}) {
         auto* c = findById(*base, id);
         REQUIRE(c != nullptr);
@@ -3241,8 +3252,8 @@ TEST_CASE("the editor is built in Spanish and in English with the same structure
         base->setSize(1100, 700);
         pages[k++] = ed->pageNames();
     }
-    CHECK(pages[0] == juce::StringArray{"Rack", "Tuner", "Circuit"});
-    CHECK(pages[1] == juce::StringArray{"Rack", "Afinador", "Circuito"});
+    CHECK(pages[0] == juce::StringArray{"Rack", "Tuner", "Circuit", "Builder"});
+    CHECK(pages[1] == juce::StringArray{"Rack", "Afinador", "Circuito", "Constructor"});
     i18n::useForSession(before);
 }
 
@@ -3510,7 +3521,7 @@ TEST_CASE("every circuit amp has factory presets (Clean, Edge of breakup, Crunch
     JuceInit init;
     SasProcessor p;
     int tested = 0;
-    for (std::size_t a = 0; a < p.amps().size(); ++a) {
+    for (std::size_t a = 0; a < std::size_t(p.userSlotFirst()); ++a) {  // the user slots hold the player's amps, with a "Default" preset only
         const auto& def = p.amps()[a];
         if (def.nam) {
             CHECK(def.presets.empty());  // the model loader has nothing to preset
@@ -4329,4 +4340,2598 @@ TEST_CASE("an amp's own presets keep the knobs, the condition and the edits of i
     CHECK(p.deleteUserAmpPreset(name));
     CHECK(p.deleteUserAmpPreset(name + " clean"));
     CHECK(!p.userAmpPresets().contains(name));
+}
+
+// ------------------------------------------------------------------ user amp slots
+
+namespace {
+
+// The amp builder's test recipe: two gain stages, a Marshall stack, a long-tail inverter and four EL34.
+sas::AmpRecipe twoStageUserRecipe(const std::string& name) {
+    const sas::BlockCatalogue& cat = sas::embeddedBlocks();
+    sas::AmpRecipe r;
+    r.id = sas::newAmpId();
+    r.name = name;
+    r.colour = "#305080";
+    const std::vector<std::array<std::string, 3>> blocks{{"I1", "input", "high"}, {"G1", "gain", "normal"}, {"G2", "gain", "normal"}, {"S1", "stack", "marshall"},
+                                                         {"M1", "master", "volume"}, {"PI1", "pi", "longtail"}, {"P1", "power", "el34x4"}};
+    for (const auto& [instance, kind, variant] : blocks) r.blocks.push_back({instance, kind, variant, cat.find(kind, variant, 0)->version});
+    r.nextInstance = 3;
+    return r;
+}
+
+// Takes in the finished builds (a host's message loop does it; a test has none) until the slot is no longer building, for at most `seconds`.
+SasProcessor::UserAmpStatus::State waitForUserAmp(SasProcessor& p, int slot, int seconds = 60) {
+    for (int i = 0; i < seconds * 100; ++i) {
+        p.takeFinishedUserAmps();
+        if (p.userAmpStatus(slot).state != SasProcessor::UserAmpStatus::State::Building) break;
+        juce::Thread::sleep(10);
+    }
+    return p.userAmpStatus(slot).state;
+}
+
+// Plays a note on the selected amp until its circuits are the ones playing; false if they never came.
+bool playUntilRunning(SasProcessor& p, int amp) {
+    for (int i = 0; i < 3000 && p.runningAmpIndex() != amp; ++i) {
+        run(p, 1);
+        juce::Thread::sleep(5);
+    }
+    return p.runningAmpIndex() == amp;
+}
+
+bool finiteAndAudible(const juce::AudioBuffer<float>& b) {
+    for (int ch = 0; ch < b.getNumChannels(); ++ch)
+        for (int i = 0; i < b.getNumSamples(); ++i)
+            if (!std::isfinite(b.getSample(ch, i))) return false;
+    return rms(b) > 1e-4;
+}
+
+void setLibraryDir(const std::string& dir) {
+#ifdef _WIN32
+    _putenv_s("SAS_LIBRARY_DIR", dir.c_str());
+#else
+    if (dir.empty()) unsetenv("SAS_LIBRARY_DIR");
+    else setenv("SAS_LIBRARY_DIR", dir.c_str(), 1);
+#endif
+}
+
+}  // namespace
+
+TEST_CASE("user amp slots sit after the factory amps and leave their indexes alone") {
+    JuceInit init;
+    SasProcessor p;
+    // The "amp" choice list of the 0.9.0 release (v0.9.0-beta): projects and automation saved with it name these indexes.
+    const std::vector<std::string> v090{"jcm800_2203",     "plexi_1959",   "afd100",         "twin_65",        "highgain_120",  "ac30_normal",    "tweed_5e3",
+                                        "triplestack_3ch", "bassman_5f6a", "hiwatt_dr103",   "orange_or120",   "svt_bass300",   "deluxe_reverb",  "boutique_od",
+                                        "superlead_100",   "modbe_100",    "jcm800_2203kk",  "lead_c_plus",    "jazz_clean_120", "american_5153", "british_dual100",
+                                        "german_ultra",    "jcm900_2100",  "jtm45",          "bassbreaker_1830", "gk_800rb",    "german_trio",    "german_trio_ii",
+                                        "jubilee_2555",    "dc30",         "german_fireball", "german_quad",   "nam_loader"};
+    REQUIRE(p.userSlotFirst() == int(v090.size()));
+    REQUIRE(p.amps().size() == v090.size() + std::size_t(SasProcessor::kUserSlots));
+    for (std::size_t i = 0; i < v090.size(); ++i) {
+        INFO("index " << i);
+        CHECK(p.amps()[i].id == v090[i]);
+        CHECK_FALSE(p.isUserAmp(int(i)));
+    }
+    CHECK(p.amps()[0].id == "jcm800_2203");
+    CHECK(p.amps()[30].id == "german_fireball");
+    for (const auto& id : {juce::String(ids::amp), RackState::paramId(ids::amp, 1)}) {
+        INFO(id);
+        auto* choice = dynamic_cast<juce::AudioParameterChoice*>(p.apvts.getParameter(id));
+        REQUIRE(choice != nullptr);
+        REQUIRE(choice->choices.size() == int(p.amps().size()));
+        for (std::size_t i = 0; i < v090.size(); ++i) CHECK(choice->choices[int(i)] == juce::String(p.amps()[i].name));
+        for (int s = 0; s < SasProcessor::kUserSlots; ++s) CHECK(choice->choices[p.userSlotFirst() + s] == "User amp " + juce::String(s + 1));
+    }
+    for (int s = 0; s < SasProcessor::kUserSlots; ++s) {
+        CHECK(p.isUserAmp(p.userSlotFirst() + s));
+        CHECK(p.userAmpStatus(s).state == SasProcessor::UserAmpStatus::State::Empty);
+        CHECK_FALSE(p.userRecipe(s).has_value());
+    }
+    CHECK_FALSE(p.isUserAmp(int(p.amps().size())));
+}
+
+TEST_CASE("an empty user slot plays the default recipe, validated and level matched") {
+    JuceInit init;
+    // The default recipe passes validation, and the empty slot's amp carries what the validation measured.
+    const sas::AmpBuildResult built = sas::buildAmp(UserAmps::defaultRecipe(), sas::embeddedBlocks());
+    INFO(built.error);
+    REQUIRE(built.ok);
+    const sas::AmpDef def = sas::loadBuiltAmp(built);
+    const auto v = sas::validateAmp(def, {"volume", "volume2", "clean_gain"});
+    INFO((v.reasons.empty() ? std::string() : v.reasons.front()));
+    REQUIRE(v.ok);
+    const sas::AmpDef empty = UserAmps::emptySlotDef(7);
+    CHECK(empty.outputDb == Catch::Approx(v.outputDb).margin(0.5));
+    REQUIRE(empty.probes.size() == v.probeFullScales.size());
+    for (std::size_t i = 0; i < empty.probes.size(); ++i) CHECK(empty.probes[i].fullScale == Catch::Approx(v.probeFullScales[i]).epsilon(0.1));
+
+    SasProcessor p;
+    p.prepareToPlay(48000.0, 512);
+    const int amp = p.userSlotFirst() + 7;
+    CHECK(p.amps()[std::size_t(amp)].name == empty.name);
+    setParam(p, ids::amp, float(amp));
+    REQUIRE(playUntilRunning(p, amp));
+    CHECK(finiteAndAudible(run(p, 40)));
+}
+
+TEST_CASE("a recipe in a slot plays and survives the project state") {
+    JuceInit init;
+    SasProcessor p;
+    p.prepareToPlay(48000.0, 512);
+    const sas::AmpRecipe first = twoStageUserRecipe("Superseded");
+    const sas::AmpRecipe recipe = twoStageUserRecipe("Slot test");
+    // A newer recipe for the slot replaces one that is still building: only the last one lands.
+    p.setUserRecipe(2, first);
+    p.setUserRecipe(2, recipe);
+    CHECK(p.userAmpStatus(2).state == SasProcessor::UserAmpStatus::State::Building);
+    REQUIRE(waitForUserAmp(p, 2) == SasProcessor::UserAmpStatus::State::Ready);
+    CHECK(p.userAmpStatus(2).reasons.empty());
+    const int amp = p.userSlotFirst() + 2;
+    CHECK(p.amps()[std::size_t(amp)].id == recipe.id);
+    CHECK(p.amps()[std::size_t(amp)].name == "Slot test");
+    REQUIRE(p.userRecipe(2).has_value());
+    CHECK(sas::recipeToJson(*p.userRecipe(2)) == sas::recipeToJson(recipe));
+    CHECK(p.userAmpStatus(1).state == SasProcessor::UserAmpStatus::State::Empty);
+
+    setParam(p, ids::amp, float(amp));
+    REQUIRE(playUntilRunning(p, amp));
+    CHECK(finiteAndAudible(run(p, 40)));
+
+    // The project carries the recipe: a fresh processor on a machine with no library builds the slot from it.
+    const juce::File noLibrary =
+        juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("sas_no_library_" + juce::String(juce::Random::getSystemRandom().nextInt64()));
+    const char* oldLibrary = std::getenv("SAS_LIBRARY_DIR");
+    const std::string savedLibrary = oldLibrary ? oldLibrary : "";
+    setLibraryDir(noLibrary.getFullPathName().toStdString());
+    juce::MemoryBlock state;
+    p.getStateInformation(state);
+    SasProcessor q;
+    q.prepareToPlay(48000.0, 512);
+    q.setStateInformation(state.getData(), int(state.getSize()));
+    REQUIRE(q.userRecipe(2).has_value());
+    CHECK(sas::recipeToJson(*q.userRecipe(2)) == sas::recipeToJson(recipe));
+    REQUIRE(waitForUserAmp(q, 2) == SasProcessor::UserAmpStatus::State::Ready);
+    CHECK(q.amps()[std::size_t(amp)].id == recipe.id);
+    CHECK(q.selectedAmpIndex() == amp);
+    for (int s = 0; s < SasProcessor::kUserSlots; ++s)
+        if (s != 2) CHECK(q.userAmpStatus(s).state == SasProcessor::UserAmpStatus::State::Empty);
+    REQUIRE(playUntilRunning(q, amp));
+    CHECK(finiteAndAudible(run(q, 40)));
+    CHECK_FALSE(noLibrary.exists());
+    setLibraryDir(savedLibrary);
+}
+
+TEST_CASE("an old project (no USERAMPS node) opens with every slot empty") {
+    JuceInit init;
+    juce::MemoryBlock old;
+    {
+        SasProcessor fresh;  // nothing in the slots: the state has no USERAMPS node, as a project of 0.9.0
+        fresh.getStateInformation(old);
+        const auto xml = juce::AudioProcessor::getXmlFromBinary(old.getData(), int(old.getSize()));
+        REQUIRE(xml != nullptr);
+        CHECK(xml->getChildByName("USERAMPS") == nullptr);
+    }
+    SasProcessor p;
+    p.setUserRecipe(0, twoStageUserRecipe("Gone"));
+    REQUIRE(waitForUserAmp(p, 0) == SasProcessor::UserAmpStatus::State::Ready);
+    p.setUserRecipe(3, twoStageUserRecipe("Still building"));
+    p.setStateInformation(old.getData(), int(old.getSize()));
+    for (int s = 0; s < SasProcessor::kUserSlots; ++s) {
+        INFO("slot " << s);
+        CHECK(p.userAmpStatus(s).state == SasProcessor::UserAmpStatus::State::Empty);
+        CHECK_FALSE(p.userRecipe(s).has_value());
+        CHECK(p.amps()[std::size_t(p.userSlotFirst() + s)].name == "User amp " + std::to_string(s + 1));
+    }
+    // The build that was still running when the project was opened does not land in its slot afterwards.
+    for (int i = 0; i < 300; ++i) {
+        p.takeFinishedUserAmps();
+        juce::Thread::sleep(10);
+    }
+    CHECK(p.userAmpStatus(3).state == SasProcessor::UserAmpStatus::State::Empty);
+    CHECK(p.amps()[std::size_t(p.userSlotFirst() + 3)].name == "User amp 4");
+}
+
+namespace {
+
+// The amp builder refuses a sixth gain pot: a recipe that fails at once, with a reason.
+sas::AmpRecipe sixStageUserRecipe() {
+    sas::AmpRecipe r = twoStageUserRecipe("Six stages");
+    const int version = r.blocks[1].version;
+    r.blocks.insert(r.blocks.begin() + 3, {{"G3", "gain", "normal", version}, {"G4", "gain", "normal", version}, {"G5", "gain", "normal", version},
+                                           {"G6", "gain", "normal", version}});
+    r.nextInstance = 7;
+    return r;
+}
+
+juce::MemoryBlock stateOf(SasProcessor& p) {
+    juce::MemoryBlock state;
+    p.getStateInformation(state);
+    return state;
+}
+
+std::unique_ptr<juce::XmlElement> xmlOf(const juce::MemoryBlock& state) { return juce::AudioProcessor::getXmlFromBinary(state.getData(), int(state.getSize())); }
+
+juce::XmlElement* userSlotXml(juce::XmlElement& root, int slot) {
+    if (auto* node = root.getChildByName("USERAMPS"))
+        for (auto* s : node->getChildIterator())
+            if (s->getIntAttribute("n", -1) == slot) return s;
+    return nullptr;
+}
+
+// The meters of the amp that plays (the guitar, one per probe, the speaker): tells a built amp from the empty slot's after a few blocks.
+int metersPlaying(SasProcessor& p) {
+    run(p, 4);
+    return p.meterCount();
+}
+
+}  // namespace
+
+TEST_CASE("a project opens with its user amps already playing, on the message thread or off it") {
+    JuceInit init;
+    SasProcessor p;
+    p.prepareToPlay(48000.0, 512);
+    const sas::AmpRecipe recipe = twoStageUserRecipe("Plays at once");
+    p.setUserRecipe(2, recipe);
+    REQUIRE(waitForUserAmp(p, 2) == SasProcessor::UserAmpStatus::State::Ready);
+    const int amp = p.userSlotFirst() + 2;
+    setParam(p, ids::amp, float(amp));
+    REQUIRE(playUntilRunning(p, amp));
+    const int built = metersPlaying(p);
+    CHECK(built == int(p.amps()[std::size_t(amp)].probes.size()) + 2);
+    REQUIRE(built != int(UserAmps::emptySlotDef(2).probes.size()) + 2);  // so the meters tell the two amps apart
+    const juce::MemoryBlock state = stateOf(p);
+
+    // No takeFinishedUserAmps (no message loop at all): the slot's own amp plays straight after setStateInformation.
+    SasProcessor q;
+    q.prepareToPlay(48000.0, 512);
+    q.setStateInformation(state.getData(), int(state.getSize()));
+    CHECK(q.userAmpStatus(2).state == SasProcessor::UserAmpStatus::State::Ready);
+    CHECK(q.amps()[std::size_t(amp)].id == recipe.id);
+    REQUIRE(playUntilRunning(q, amp));
+    CHECK(metersPlaying(q) == built);
+    CHECK(finiteAndAudible(run(q, 40)));
+
+    // A host that restores the state on another thread: the slot plays at once; the editor's copy (amps()) follows on the message thread.
+    SasProcessor r;
+    r.prepareToPlay(48000.0, 512);
+    std::thread host([&] { r.setStateInformation(state.getData(), int(state.getSize())); });
+    host.join();
+    CHECK(r.userAmpStatus(2).state == SasProcessor::UserAmpStatus::State::Ready);
+    REQUIRE(playUntilRunning(r, amp));
+    CHECK(metersPlaying(r) == built);
+    CHECK(r.amps()[std::size_t(amp)].id == "user_slot_3");  // not touched off the message thread
+    r.takeFinishedUserAmps();  // what the async update does
+    CHECK(r.amps()[std::size_t(amp)].id == recipe.id);
+}
+
+TEST_CASE("a user amp whose newest recipe failed reopens playing the last one that passed") {
+    JuceInit init;
+    SasProcessor p;
+    p.prepareToPlay(48000.0, 512);
+    const sas::AmpRecipe good = twoStageUserRecipe("Last good");
+    sas::AmpRecipe bad = sixStageUserRecipe();
+    bad.id = good.id;  // the same amp, edited
+    p.setUserRecipe(1, good);
+    REQUIRE(waitForUserAmp(p, 1) == SasProcessor::UserAmpStatus::State::Ready);
+    p.setUserRecipe(1, bad);
+    REQUIRE(waitForUserAmp(p, 1) == SasProcessor::UserAmpStatus::State::Failed);
+    CHECK_FALSE(p.userAmpStatus(1).reasons.empty());
+    const int amp = p.userSlotFirst() + 1;
+    CHECK(p.amps()[std::size_t(amp)].name == "Last good");
+    setParam(p, ids::amp, float(amp));
+    REQUIRE(playUntilRunning(p, amp));
+    const int built = metersPlaying(p);
+    const juce::MemoryBlock state = stateOf(p);
+
+    SasProcessor q;
+    q.prepareToPlay(48000.0, 512);
+    q.setStateInformation(state.getData(), int(state.getSize()));
+    CHECK(q.amps()[std::size_t(amp)].name == "Last good");  // plays at once
+    REQUIRE(q.userRecipe(1).has_value());
+    CHECK(sas::recipeToJson(*q.userRecipe(1)) == sas::recipeToJson(bad));  // the newest recipe is the one the player is working on
+    REQUIRE(playUntilRunning(q, amp));
+    CHECK(metersPlaying(q) == built);
+    REQUIRE(waitForUserAmp(q, 1) == SasProcessor::UserAmpStatus::State::Failed);
+    CHECK(q.userAmpStatus(1).reasons == p.userAmpStatus(1).reasons);
+    CHECK(q.amps()[std::size_t(amp)].name == "Last good");
+    CHECK(metersPlaying(q) == built);
+    CHECK(finiteAndAudible(run(q, 40)));
+    // Saved again, it still holds both.
+    const auto xml = xmlOf(stateOf(q));
+    REQUIRE(xml != nullptr);
+    const auto* slot = userSlotXml(*xml, 1);
+    REQUIRE(slot != nullptr);
+    CHECK(slot->getStringAttribute("recipe").toStdString() == sas::recipeToJson(good));
+    CHECK(slot->getStringAttribute("newest").toStdString() == sas::recipeToJson(bad));
+}
+
+TEST_CASE("a user slot the project cannot read opens empty and failed, and saving keeps its text") {
+    JuceInit init;
+    SasProcessor p;
+    p.setUserRecipe(4, twoStageUserRecipe("Readable"));
+    REQUIRE(waitForUserAmp(p, 4) == SasProcessor::UserAmpStatus::State::Ready);
+    auto xml = xmlOf(stateOf(p));
+    REQUIRE(xml != nullptr);
+    auto* slot = userSlotXml(*xml, 4);
+    REQUIRE(slot != nullptr);
+    const juce::String broken = slot->getStringAttribute("recipe").replace("\"format\"", "\"formaat\"");  // a key it needs is missing
+    REQUIRE(broken != slot->getStringAttribute("recipe"));
+    slot->setAttribute("recipe", broken);
+    juce::MemoryBlock state;
+    juce::AudioProcessor::copyXmlToBinary(*xml, state);
+
+    SasProcessor q;
+    q.setStateInformation(state.getData(), int(state.getSize()));
+    const auto status = q.userAmpStatus(4);
+    CHECK(status.state == SasProcessor::UserAmpStatus::State::Failed);
+    REQUIRE(status.reasons.size() == 1);
+    CHECK(status.reasons[0].find("User amp 5 cannot be read") != std::string::npos);
+    CHECK_FALSE(q.userRecipe(4).has_value());
+    CHECK(q.amps()[std::size_t(q.userSlotFirst() + 4)].name == "User amp 5");  // plays the empty slot's amp
+    // Saving the project again writes the slot back as it came, so the player's amp is not lost.
+    for (int round = 0; round < 2; ++round) {
+        const auto again = xmlOf(stateOf(q));
+        REQUIRE(again != nullptr);
+        const auto* kept = userSlotXml(*again, 4);
+        REQUIRE(kept != nullptr);
+        CHECK(kept->getStringAttribute("recipe") == broken);
+        juce::MemoryBlock next;
+        juce::AudioProcessor::copyXmlToBinary(*again, next);
+        q.setStateInformation(next.getData(), int(next.getSize()));
+        CHECK(q.userAmpStatus(4).state == SasProcessor::UserAmpStatus::State::Failed);
+    }
+    // A new recipe in the slot replaces it.
+    q.setUserRecipe(4, twoStageUserRecipe("New"));
+    REQUIRE(waitForUserAmp(q, 4) == SasProcessor::UserAmpStatus::State::Ready);
+    const auto replaced = xmlOf(stateOf(q));
+    CHECK(userSlotXml(*replaced, 4)->getStringAttribute("recipe") != broken);
+}
+
+// ------------------------------------------------------------------ five gain stages
+
+TEST_CASE("gain4 and gain5 exist, sit at the end of the layout and leave older parameters alone") {
+    JuceInit init;
+    SasProcessor p;
+    const auto& params = p.getParameters();
+    REQUIRE(params.size() > 2);
+    auto idOf = [&](int i) { return dynamic_cast<juce::AudioProcessorParameterWithID*>(params[i])->paramID; };
+    // gain4 and gain5, then (added after them) the second amp's copies of the gain pots 3 to 5: the last five of the layout.
+    const std::vector<juce::String> last{ids::gain4, ids::gain5, RackState::paramId(ids::cleanGain, 1), RackState::paramId(ids::gain4, 1),
+                                         RackState::paramId(ids::gain5, 1)};
+    const int first = params.size() - int(last.size());
+    for (std::size_t k = 0; k < last.size(); ++k) CHECK(idOf(first + int(k)) == last[k]);
+    CHECK(juce::String(ids::gain4) == "gain4");
+    CHECK(juce::String(ids::gain5) == "gain5");
+    CHECK(last[2] == "clean_gain__2");
+    CHECK(last[4] == "gain5__2");
+    for (int i = 0; i < first; ++i) CHECK(std::find(last.begin(), last.end(), idOf(i)) == last.end());
+    // The same knob as volume2: 0 to 10, 5 by default, one decimal shown.
+    auto* volume2 = dynamic_cast<juce::AudioParameterFloat*>(p.apvts.getParameter(ids::volume2));
+    for (const juce::String& id : last) {
+        INFO(id);
+        auto* g = dynamic_cast<juce::AudioParameterFloat*>(p.apvts.getParameter(id));
+        REQUIRE(g != nullptr);
+        REQUIRE(volume2 != nullptr);
+        const juce::AudioProcessorParameter &a = *g, &b = *volume2;
+        CHECK(g->range.start == volume2->range.start);
+        CHECK(g->range.end == volume2->range.end);
+        CHECK(a.getDefaultValue() == b.getDefaultValue());
+        CHECK(g->convertFrom0to1(a.getDefaultValue()) == 5.0f);
+        CHECK(a.getText(g->convertTo0to1(7.25f), 16) == b.getText(volume2->convertTo0to1(7.25f), 16));
+        CHECK(a.isAutomatable());
+    }
+
+    // A project saved before gain4 and gain5 existed: every parameter it has keeps its value, the two new ones open at their default.
+    setParam(p, ids::volume, 7.5f);
+    setParam(p, ids::volume2, 2.5f);
+    setParam(p, ids::cleanGain, 9.0f);
+    setParam(p, ids::master, 3.0f);
+    setParam(p, ids::gain4, 8.0f);
+    setParam(p, ids::gain5, 1.0f);
+    setParam(p, RackState::paramId(ids::gain5, 1).toRawUTF8(), 2.0f);
+    auto xml = xmlOf(stateOf(p));
+    REQUIRE(xml != nullptr);
+    int removed = 0;
+    for (const juce::String& id : last)
+        for (auto* e = xml->getFirstChildElement(); e != nullptr; e = e->getNextElement())
+            if (e->hasTagName("PARAM") && e->getStringAttribute("id") == id) {
+                xml->removeChildElement(e, true);
+                ++removed;
+                break;
+            }
+    REQUIRE(removed == int(last.size()));
+    juce::MemoryBlock old;
+    juce::AudioProcessor::copyXmlToBinary(*xml, old);
+    SasProcessor q;
+    q.setStateInformation(old.getData(), int(old.getSize()));
+    for (int i = 0; i < params.size(); ++i) {
+        const juce::String id = idOf(i);
+        INFO(id);
+        auto* a = p.apvts.getParameter(id);
+        auto* b = q.apvts.getParameter(id);
+        REQUIRE(b != nullptr);
+        if (std::find(last.begin(), last.end(), id) != last.end()) CHECK(b->getValue() == Catch::Approx(b->getDefaultValue()));
+        else CHECK(b->getValue() == Catch::Approx(a->getValue()).margin(1e-6));
+    }
+    CHECK(q.apvts.getRawParameterValue(ids::cleanGain)->load() == Catch::Approx(9.0f));
+}
+
+namespace {
+
+// Five gain stages, cold and normal in turn, into the Marshall stack: they pass validation (in about 14 s, the 243 positions of the gain
+// grid). The fourth and fifth gain pots play on gain4 and gain5.
+sas::AmpRecipe fiveStageUserRecipe() {
+    sas::AmpRecipe r = twoStageUserRecipe("Five stages");
+    const sas::BlockCatalogue& cat = sas::embeddedBlocks();
+    r.blocks.erase(r.blocks.begin() + 1, r.blocks.begin() + 3);
+    const std::vector<std::array<std::string, 2>> gains{{"G1", "cold"}, {"G2", "normal"}, {"G3", "cold"}, {"G4", "normal"}, {"G5", "cold"}};
+    for (std::size_t g = 0; g < gains.size(); ++g)
+        r.blocks.insert(r.blocks.begin() + 1 + std::ptrdiff_t(g), {gains[g][0], "gain", gains[g][1], cat.find("gain", gains[g][1], 0)->version});
+    r.nextInstance = 6;
+    return r;
+}
+
+}  // namespace
+
+TEST_CASE("a five-stage user amp plays and its gain5 knob changes the output", "[slow]") {
+    JuceInit init;
+    SasProcessor p;
+    p.prepareToPlay(48000.0, 512);
+    const sas::AmpRecipe recipe = fiveStageUserRecipe();
+    p.setUserRecipe(3, recipe);
+    const auto t0 = juce::Time::getMillisecondCounterHiRes();
+    const auto state = waitForUserAmp(p, 3, 300);
+    INFO("built and validated in " << (juce::Time::getMillisecondCounterHiRes() - t0) / 1000.0 << " s");
+    std::string why;
+    for (const auto& s : p.userAmpStatus(3).reasons) why += "\n  " + s;
+    INFO(why);
+    REQUIRE(state == SasProcessor::UserAmpStatus::State::Ready);
+    const int amp = p.userSlotFirst() + 3;
+    const sas::AmpDef& def = p.amps()[std::size_t(amp)];
+    std::vector<std::string> gainParams;
+    for (const auto& u : def.ui)
+        if (u.group == "GAIN") gainParams.push_back(u.param);
+    CHECK(gainParams == std::vector<std::string>{"volume", "volume2", "clean_gain", "gain4", "gain5"});
+    setParam(p, ids::amp, float(amp));
+    REQUIRE(playUntilRunning(p, amp));
+    CHECK(finiteAndAudible(run(p, 40)));
+
+    // The knob reaches the circuit: gain5 all the way down is far quieter than all the way up.
+    setParam(p, ids::gain5, 10.0f);
+    const double up = rms(run(p, 60));
+    setParam(p, ids::gain5, 0.0f);
+    const double down = rms(run(p, 60));
+    INFO("gain5 at 10: " << up << ", at 0: " << down);
+    CHECK(std::isfinite(up));
+    CHECK(up > 2.0 * down);
+}
+
+namespace {
+
+// Resetting an amp puts its gain pots 3 to 5 back too (the amp's parameters list them).
+void checkResetsGainPots(SasProcessor& p, int instance) {
+    for (const char* base : {ids::cleanGain, ids::gain4, ids::gain5}) {
+        const juce::String id = RackState::paramId(base, instance);
+        REQUIRE(p.apvts.getParameter(id) != nullptr);
+        setParam(p, id.toRawUTF8(), 9.0f);
+    }
+    RackState::resetParams(p.apvts, {ModuleType::Amp, instance});
+    for (const char* base : {ids::cleanGain, ids::gain4, ids::gain5}) {
+        const juce::String id = RackState::paramId(base, instance);
+        INFO(id);
+        CHECK(p.apvts.getRawParameterValue(id)->load() == Catch::Approx(5.0f));
+    }
+}
+
+}  // namespace
+
+TEST_CASE("a five-stage user amp in lane B answers its own GAIN 3, 4 and 5 knobs, and resetting the amp resets them", "[slow]") {
+    JuceInit init;
+    using T = ModuleType;
+    SasProcessor p;
+    p.prepareToPlay(48000.0, 512);
+    p.setUserRecipe(3, fiveStageUserRecipe());
+    REQUIRE(waitForUserAmp(p, 3, 300) == SasProcessor::UserAmpStatus::State::Ready);
+    const int amp = p.userSlotFirst() + 3;
+    checkResetsGainPots(p, 0);
+    // Only lane B plays an amp: lane A keeps the cabinet, at the mixer's lowest level.
+    REQUIRE(addSecondAmp(p));
+    REQUIRE(p.removeModule({T::Amp, 0}));
+    setParam(p, ids::mixLevelA, -24.0f);
+    setParam(p, RackState::paramId(ids::amp, 1).toRawUTF8(), float(amp));
+    for (int i = 0; i < 3000 && p.runningAmpIndex(1) != amp; ++i) {
+        run(p, 1);
+        juce::Thread::sleep(5);
+    }
+    REQUIRE(p.runningAmpIndex(1) == amp);
+    CHECK(finiteAndAudible(run(p, 40)));
+
+    // Every GAIN knob of lane B is a parameter of the second amp, and all the way down is far quieter than all the way up.
+    const std::vector<const char*> gains{ids::volume, ids::volume2, ids::cleanGain, ids::gain4, ids::gain5};
+    for (const char* base : gains) {
+        const juce::String id = RackState::paramId(base, 1);
+        INFO(id);
+        auto* param = p.apvts.getParameter(id);
+        REQUIRE(param != nullptr);  // the panel's knob attaches to it
+        setParam(p, id.toRawUTF8(), 10.0f);
+        const double up = rms(run(p, 60));
+        setParam(p, id.toRawUTF8(), 0.0f);
+        const double down = rms(run(p, 60));
+        INFO("at 10: " << up << ", at 0: " << down);
+        CHECK(std::isfinite(up));
+        CHECK(up > 2.0 * down);
+        setParam(p, id.toRawUTF8(), 5.0f);
+    }
+    checkResetsGainPots(p, 1);
+}
+
+namespace {
+
+int factoryAmpIndex(SasProcessor& p, const std::string& id) {
+    for (std::size_t i = 0; i < p.amps().size(); ++i)
+        if (p.amps()[i].id == id) return int(i);
+    return -1;
+}
+
+// Loads `state` into a fresh, playing processor (after `touch` ran on it, as a host loading a project into a used instance would), lets lane B
+// build its amp, and returns the second amp's clean_gain__2 value and the level of the output.
+struct LoadedLaneB {
+    float cleanGain2 = -1.0f, gain42 = -1.0f, gain52 = -1.0f;
+    double level = 0.0;
+};
+LoadedLaneB loadLaneB(const juce::MemoryBlock& state, int amp, const std::function<void(SasProcessor&)>& touch) {
+    SasProcessor q;
+    q.prepareToPlay(48000.0, 512);
+    touch(q);
+    q.setStateInformation(state.getData(), int(state.getSize()));
+    LoadedLaneB r;
+    r.cleanGain2 = q.apvts.getRawParameterValue(RackState::paramId(ids::cleanGain, 1))->load();
+    r.gain42 = q.apvts.getRawParameterValue(RackState::paramId(ids::gain4, 1))->load();
+    r.gain52 = q.apvts.getRawParameterValue(RackState::paramId(ids::gain5, 1))->load();
+    for (int i = 0; i < 3000 && q.runningAmpIndex(1) != amp; ++i) {
+        run(q, 1);
+        juce::Thread::sleep(5);
+    }
+    REQUIRE(q.runningAmpIndex(1) == amp);
+    run(q, 150);
+    double sum = 0.0;
+    for (int b = 0; b < 10; ++b) sum += rms(run(q, 1, 220.0, 0.05));
+    r.level = sum / 10.0;
+    return r;
+}
+
+// A project with `ampId` in lane B only (lane A keeps its cabinet, at the mixer's lowest level), its clean_gain__2 at `cleanGain2`.
+juce::MemoryBlock laneBProject(const std::string& ampId, float cleanGain2, int& amp) {
+    SasProcessor a;
+    a.prepareToPlay(48000.0, 512);
+    amp = factoryAmpIndex(a, ampId);
+    REQUIRE(amp >= 0);
+    REQUIRE(addSecondAmp(a));
+    REQUIRE(a.removeModule({ModuleType::Amp, 0}));
+    setParam(a, ids::mixLevelA, -24.0f);
+    setParam(a, RackState::paramId(ids::amp, 1).toRawUTF8(), float(amp));
+    setParam(a, RackState::paramId(ids::sel[0], 1).toRawUTF8(), 0.0f);  // the channel whose GAIN is clean_gain
+    setParam(a, RackState::paramId(ids::cleanGain, 1).toRawUTF8(), cleanGain2);
+    return stateOf(a);
+}
+
+}  // namespace
+
+TEST_CASE("a project older than the second amp's gain pots 3 to 5 plays its lane-B amp's clean gain at the amp's own default") {
+    JuceInit init;
+    // In 0.9.0-beta a lane-B amp played its clean_gain knob at the circuit default (there was no clean_gain__2); the factory amps with that knob.
+    const std::vector<std::pair<std::string, double>> amps{{"german_fireball", 0.05}, {"german_trio", 0.6}};
+    for (const auto& [ampId, knobDefault] : amps) {
+        INFO(ampId);
+        const float atDefault = float(10.0 * knobDefault);
+        int amp = -1;
+        const juce::MemoryBlock withKnob = laneBProject(ampId, atDefault, amp);
+        // The same project as 0.9.0-beta saved it: without the three lane-B parameters.
+        auto xml = xmlOf(withKnob);
+        REQUIRE(xml != nullptr);
+        int removed = 0;
+        for (const char* base : {ids::cleanGain, ids::gain4, ids::gain5})
+            for (auto* e = xml->getFirstChildElement(); e != nullptr; e = e->getNextElement())
+                if (e->hasTagName("PARAM") && e->getStringAttribute("id") == RackState::paramId(base, 1)) {
+                    xml->removeChildElement(e, true);
+                    ++removed;
+                    break;
+                }
+        REQUIRE(removed == 3);
+        juce::MemoryBlock old;
+        juce::AudioProcessor::copyXmlToBinary(*xml, old);
+
+        // The reference: the same amp with the knob at the amp's default, saved by this version (the pre-fix build is not in the suite).
+        const LoadedLaneB reference = loadLaneB(withKnob, amp, [](SasProcessor&) {});
+        REQUIRE(reference.cleanGain2 == Catch::Approx(atDefault));
+        REQUIRE(reference.level > 1e-4);
+        // A knob far from the default is clearly another sound: the comparisons below can tell.
+        int ampAgain = -1;
+        const LoadedLaneB atFive = loadLaneB(laneBProject(ampId, atDefault < 2.5f ? 9.0f : 0.5f, ampAgain), amp, [](SasProcessor&) {});
+        INFO("level at the default " << reference.level << ", far from it " << atFive.level);
+        CHECK(std::abs(atFive.level - reference.level) > 0.05 * reference.level);
+
+        const LoadedLaneB fresh = loadLaneB(old, amp, [](SasProcessor&) {});
+        const LoadedLaneB touched = loadLaneB(old, amp, [](SasProcessor& q) {
+            for (const char* base : {ids::cleanGain, ids::gain4, ids::gain5}) setParam(q, RackState::paramId(base, 1).toRawUTF8(), 9.0f);
+        });
+        for (const LoadedLaneB* r : {&fresh, &touched}) {
+            CHECK(r->cleanGain2 == Catch::Approx(atDefault));
+            CHECK(r->gain42 == Catch::Approx(5.0f));  // no gain4 / gain5 knob on these amps: the parameter's default
+            CHECK(r->gain52 == Catch::Approx(5.0f));
+            INFO("level " << r->level << ", reference " << reference.level);
+            CHECK(r->level == Catch::Approx(reference.level).epsilon(0.01));
+        }
+    }
+}
+
+// ------------------------------------------------------------------ edits of a user amp
+
+namespace {
+
+using UserState = SasProcessor::UserAmpStatus::State;
+
+std::string reasonsOf(const SasProcessor::UserAmpStatus& s) {
+    std::string why;
+    for (const auto& r : s.reasons) why += "\n  " + r;
+    return why;
+}
+
+// A processor at 48 kHz whose slot `slot` holds `recipe`, Ready, selected and playing.
+void readySlot(SasProcessor& p, int slot, const sas::AmpRecipe& recipe) {
+    p.prepareToPlay(48000.0, 512);
+    p.setUserRecipe(slot, recipe);
+    const auto state = waitForUserAmp(p, slot, 120);
+    INFO(reasonsOf(p.userAmpStatus(slot)));
+    REQUIRE(state == UserState::Ready);
+    const int amp = p.userSlotFirst() + slot;
+    setParam(p, ids::amp, float(amp));
+    REQUIRE(playUntilRunning(p, amp));
+}
+
+// The edit that breaks the five-stage amp: G2's cathode resistor (2k7, a normal stage) ten times bigger cuts the stage off (its plate idles
+// at 95.5 % of the rail). The brief's 0.1x of a cathode resistor passes the Reduced validation on every stage of this amp (measured), so the
+// test takes the other way.
+constexpr const char* kBreakingPart = "G2_RK";
+constexpr double kBreakingFactor = 10.0;
+
+// The library folder of a test: an empty temp folder, so nothing the project needs can come from a library.
+struct EmptyLibrary {
+    juce::File dir = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("sas_empty_library_" + juce::String(juce::Random::getSystemRandom().nextInt64()));
+    std::string saved;
+    EmptyLibrary() {
+        const char* old = std::getenv("SAS_LIBRARY_DIR");
+        saved = old ? old : "";
+        dir.createDirectory();
+        setLibraryDir(dir.getFullPathName().toStdString());
+    }
+    ~EmptyLibrary() {
+        setLibraryDir(saved);
+        dir.deleteRecursively();
+    }
+    int files() const { return dir.getNumberOfChildFiles(juce::File::findFilesAndDirectories); }
+};
+
+}  // namespace
+
+TEST_CASE("an edit that breaks a user amp is refused and the last good version keeps playing", "[slow]") {
+    JuceInit init;
+    SasProcessor p;
+    readySlot(p, 3, fiveStageUserRecipe());
+    const int amp = p.userSlotFirst() + 3;
+    const std::string id = p.amps()[std::size_t(amp)].id;
+    const double before = rms(run(p, 40));
+    REQUIRE(before > 1e-4);
+
+    p.setPartFactor(amp, kBreakingPart, kBreakingFactor);
+    CHECK(p.userAmpStatus(3).state == UserState::Building);
+    CHECK(p.partFactor(amp, kBreakingPart) == kBreakingFactor);  // the edit is in the slot's recipe at once
+    REQUIRE(p.userRecipe(3).has_value());
+    CHECK(p.userRecipe(3)->partFactors == std::map<std::string, double>{{kBreakingPart, kBreakingFactor}});
+    CHECK(p.playedPartFactor(amp, kBreakingPart) == 1.0);  // and not played while it is validated
+    const auto t0 = juce::Time::getMillisecondCounterHiRes();
+    const auto state = waitForUserAmp(p, 3, 120);
+    INFO("validated in " << (juce::Time::getMillisecondCounterHiRes() - t0) / 1000.0 << " s" << reasonsOf(p.userAmpStatus(3)));
+    REQUIRE(state == UserState::Failed);
+    REQUIRE_FALSE(p.userAmpStatus(3).reasons.empty());
+    CHECK(p.userAmpStatus(3).reasons.front().find("G2") != std::string::npos);  // the reason names the stage
+    // The last good version plays on: the same amp, without the edit, sounding as before.
+    CHECK(p.playedPartFactor(amp, kBreakingPart) == 1.0);
+    CHECK(p.playedPartFactors(amp).empty());
+    CHECK(p.amps()[std::size_t(amp)].id == id);
+    CHECK(p.runningAmpIndex() == amp);
+    const auto after = run(p, 40);
+    CHECK(finiteAndAudible(after));
+    CHECK(rms(after) == Catch::Approx(before).epsilon(0.05));
+    // The page still shows what the player asked for (the newest recipe).
+    CHECK(p.partFactor(amp, kBreakingPart) == kBreakingFactor);
+    CHECK(p.partEditCount(amp) == 1);
+}
+
+TEST_CASE("undoing the edit validates again and passes", "[slow]") {
+    JuceInit init;
+    SasProcessor p;
+    readySlot(p, 3, fiveStageUserRecipe());
+    const int amp = p.userSlotFirst() + 3;
+    p.setPartFactor(amp, kBreakingPart, kBreakingFactor);
+    REQUIRE(waitForUserAmp(p, 3, 120) == UserState::Failed);
+    // Back to the value as drawn (what a double-click on the value does): the recipe loses the edit and passes again.
+    p.setPartFactor(amp, kBreakingPart, 1.0);
+    CHECK(p.userAmpStatus(3).state == UserState::Building);
+    CHECK(p.partEditCount(amp) == 0);
+    const auto state = waitForUserAmp(p, 3, 120);
+    INFO(reasonsOf(p.userAmpStatus(3)));
+    REQUIRE(state == UserState::Ready);
+    CHECK(p.userAmpStatus(3).reasons.empty());
+    REQUIRE(p.userRecipe(3).has_value());
+    CHECK(p.userRecipe(3)->partFactors.empty());
+    // An edit that passes is played: the circuits are built again with it.
+    p.setPartFactor(amp, "G1_RK", 0.5);
+    REQUIRE(waitForUserAmp(p, 3, 120) == UserState::Ready);
+    CHECK(p.playedPartFactor(amp, "G1_RK") == 0.5);
+    // The reset button: every edit of the amp goes, validated again.
+    p.clearPartFactors(amp);
+    REQUIRE(waitForUserAmp(p, 3, 120) == UserState::Ready);
+    CHECK(p.partEditCount(amp) == 0);
+    CHECK(p.playedPartFactors(amp).empty());
+    CHECK(finiteAndAudible(run(p, 40)));
+}
+
+TEST_CASE("removing a block drops its edits and keeps the others") {
+    JuceInit init;
+    // The helper alone: the block's parts and tubes go, a block whose name only starts the same ("G10") and the other blocks stay.
+    {
+        sas::AmpRecipe r = twoStageUserRecipe("Helper");
+        r.partFactors = {{"G1_RK", 0.5}, {"T:G1_V", 3.0}, {"G10_RK", 2.0}, {"G2_RK", 0.5}, {"S1_RT", 2.0}};
+        CHECK_FALSE(sas::removeBlock(r, "G7"));
+        CHECK(r.blocks.size() == 7);
+        CHECK(sas::removeBlock(r, "G1"));
+        CHECK(r.blocks.size() == 6);
+        for (const auto& b : r.blocks) CHECK(b.instance != "G1");
+        CHECK(r.partFactors == std::map<std::string, double>{{"G10_RK", 2.0}, {"G2_RK", 0.5}, {"S1_RT", 2.0}});
+    }
+    EmptyLibrary library;
+    SasProcessor p;
+    readySlot(p, 1, twoStageUserRecipe("Two stages"));
+    const int amp = p.userSlotFirst() + 1;
+    p.setPartFactors(amp, {{"G1_RK", 0.5}, {"G2_RK", 0.5}});
+    REQUIRE(waitForUserAmp(p, 1, 120) == UserState::Ready);
+    CHECK(p.playedPartFactors(amp) == std::map<std::string, double>{{"G1_RK", 0.5}, {"G2_RK", 0.5}});
+    // G1 goes (what the Builder page's Remove does): its edit goes with it.
+    sas::AmpRecipe recipe = *p.userRecipe(1);
+    REQUIRE(sas::removeBlock(recipe, "G1"));
+    p.setUserRecipe(1, recipe);
+    const auto state = waitForUserAmp(p, 1, 120);
+    INFO(reasonsOf(p.userAmpStatus(1)));
+    REQUIRE(state == UserState::Ready);
+    // Reloaded from the project state: only G2's edit is there.
+    const juce::MemoryBlock saved = stateOf(p);
+    SasProcessor q;
+    q.prepareToPlay(48000.0, 512);
+    q.setStateInformation(saved.getData(), int(saved.getSize()));
+    REQUIRE(q.userRecipe(1).has_value());
+    CHECK(q.userRecipe(1)->partFactors == std::map<std::string, double>{{"G2_RK", 0.5}});
+    CHECK(q.partFactor(amp, "G1_RK") == 1.0);
+    CHECK(q.partFactor(amp, "G2_RK") == 0.5);
+    CHECK(q.playedPartFactors(amp) == std::map<std::string, double>{{"G2_RK", 0.5}});
+    for (const auto& b : q.userRecipe(1)->blocks) CHECK(b.instance != "G1");
+    CHECK(library.files() == 0);
+}
+
+TEST_CASE("a project opens without the library file") {
+    JuceInit init;
+    EmptyLibrary library;
+    juce::MemoryBlock saved;
+    sas::AmpRecipe recipe = twoStageUserRecipe("Project only");
+    recipe.partFactors = {{"G1_RK", 0.5}};
+    {
+        SasProcessor p;
+        readySlot(p, 5, recipe);
+        saved = stateOf(p);
+    }
+    REQUIRE(library.files() == 0);
+    SasProcessor q;
+    q.prepareToPlay(48000.0, 512);
+    q.setStateInformation(saved.getData(), int(saved.getSize()));
+    const int amp = q.userSlotFirst() + 5;
+    CHECK(q.userAmpStatus(5).state == UserState::Ready);  // at once: no library, no validation
+    REQUIRE(q.userRecipe(5).has_value());
+    CHECK(sas::recipeToJson(*q.userRecipe(5)) == sas::recipeToJson(recipe));
+    CHECK(q.amps()[std::size_t(amp)].id == recipe.id);
+    CHECK(q.playedPartFactors(amp) == recipe.partFactors);
+    REQUIRE(playUntilRunning(q, amp));
+    CHECK(finiteAndAudible(run(q, 40)));
+    CHECK(library.files() == 0);
+}
+
+TEST_CASE("user amp part edits survive a project round trip") {
+    JuceInit init;
+    EmptyLibrary library;
+    SasProcessor p;
+    readySlot(p, 2, twoStageUserRecipe("Edited"));
+    const int amp = p.userSlotFirst() + 2;
+    p.setPartFactor(amp, "G1_RK", 0.5);
+    REQUIRE(waitForUserAmp(p, 2, 120) == UserState::Ready);
+    // A factory amp's edit stays in PARTS; the user amp's are in its recipe only.
+    p.setPartFactor(0, "R1", 2.0);
+    const auto xml = xmlOf(stateOf(p));
+    REQUIRE(xml != nullptr);
+    if (const auto* parts = xml->getChildByName("PARTS"))
+        for (const auto* a : parts->getChildIterator()) CHECK(a->getStringAttribute("id") != juce::String(p.amps()[std::size_t(amp)].id));
+    {
+        SasProcessor q;
+        q.prepareToPlay(48000.0, 512);
+        const juce::MemoryBlock saved = stateOf(p);
+        q.setStateInformation(saved.getData(), int(saved.getSize()));
+        CHECK(q.userAmpStatus(2).state == UserState::Ready);
+        CHECK(q.partFactor(amp, "G1_RK") == 0.5);
+        CHECK(q.playedPartFactor(amp, "G1_RK") == 0.5);
+        CHECK(q.partFactor(0, "R1") == 2.0);
+    }
+    // A newest edit that failed comes back too, as the newest recipe, while the last good one plays.
+    p.setPartFactor(amp, "G2_RK", kBreakingFactor);
+    REQUIRE(waitForUserAmp(p, 2, 120) == UserState::Failed);
+    SasProcessor q;
+    q.prepareToPlay(48000.0, 512);
+    const juce::MemoryBlock saved = stateOf(p);
+    q.setStateInformation(saved.getData(), int(saved.getSize()));
+    CHECK(q.partFactor(amp, "G2_RK") == kBreakingFactor);
+    CHECK(q.partFactor(amp, "G1_RK") == 0.5);
+    CHECK(q.playedPartFactors(amp) == std::map<std::string, double>{{"G1_RK", 0.5}});
+    REQUIRE(waitForUserAmp(q, 2, 120) == UserState::Failed);
+    CHECK(q.playedPartFactors(amp) == std::map<std::string, double>{{"G1_RK", 0.5}});
+    CHECK(library.files() == 0);
+}
+
+TEST_CASE("a stale validation result is discarded") {
+    JuceInit init;
+    SasProcessor p;
+    readySlot(p, 0, twoStageUserRecipe("Stale"));
+    const int amp = p.userSlotFirst();
+    // Watches the slot until it settles: every status seen, and every set of played edits seen.
+    auto settle = [&](std::vector<UserState>& states, std::vector<std::map<std::string, double>>& played) {
+        for (int i = 0; i < 12000; ++i) {
+            p.takeFinishedUserAmps();
+            const auto s = p.userAmpStatus(0).state;
+            states.push_back(s);
+            played.push_back(p.playedPartFactors(amp));
+            if (s != UserState::Building) break;
+            juce::Thread::sleep(10);
+        }
+        return p.userAmpStatus(0).state;
+    };
+    // 1. A failing edit, then (while it is being validated) one that passes: the first one's Failed is never shown.
+    {
+        p.setPartFactor(amp, "G2_RK", kBreakingFactor);
+        juce::Thread::sleep(300);  // its build is done and its validation is running
+        p.setPartFactors(amp, {{"G1_RK", 0.5}});
+        std::vector<UserState> states;
+        std::vector<std::map<std::string, double>> played;
+        REQUIRE(settle(states, played) == UserState::Ready);
+        for (auto s : states) CHECK(s != UserState::Failed);
+        CHECK(p.playedPartFactors(amp) == std::map<std::string, double>{{"G1_RK", 0.5}});
+        CHECK(p.userRecipe(0)->partFactors == std::map<std::string, double>{{"G1_RK", 0.5}});
+    }
+    // 2. An edit that passes, then one that fails: the first one is never installed, the slot ends Failed playing what it played before.
+    {
+        p.setPartFactors(amp, {{"G1_RK", 0.7}});
+        juce::Thread::sleep(300);
+        p.setPartFactors(amp, {{"G1_RK", 0.5}, {"G2_RK", kBreakingFactor}});
+        std::vector<UserState> states;
+        std::vector<std::map<std::string, double>> played;
+        REQUIRE(settle(states, played) == UserState::Failed);
+        for (auto s : states) CHECK(s != UserState::Ready);
+        for (const auto& m : played) CHECK(m == std::map<std::string, double>{{"G1_RK", 0.5}});
+        // And it stays so once the dropped run has long finished.
+        for (int i = 0; i < 200; ++i) {
+            p.takeFinishedUserAmps();
+            juce::Thread::sleep(10);
+        }
+        CHECK(p.userAmpStatus(0).state == UserState::Failed);
+        CHECK(p.playedPartFactors(amp) == std::map<std::string, double>{{"G1_RK", 0.5}});
+    }
+}
+
+TEST_CASE("a full validation of a user slot reports its verdict and changes nothing") {
+    JuceInit init;
+    SasProcessor p;
+    CHECK(p.validateUserAmpFull(6).state == UserState::Empty);  // nothing to validate
+    readySlot(p, 6, twoStageUserRecipe("Full"));
+    const int amp = p.userSlotFirst() + 6;
+    CHECK(p.validateUserAmpFull(6).state == UserState::Ready);
+    p.setPartFactor(amp, kBreakingPart, kBreakingFactor);
+    REQUIRE(waitForUserAmp(p, 6, 120) == UserState::Failed);
+    const auto full = p.validateUserAmpFull(6);
+    CHECK(full.state == UserState::Failed);
+    CHECK_FALSE(full.reasons.empty());
+    CHECK(p.userAmpStatus(6).state == UserState::Failed);
+    CHECK(p.playedPartFactors(amp).empty());
+}
+
+TEST_CASE("the circuit page shows a user amp's edit as checked while it is validated and red when it is refused", "[ui]") {
+    JuceInit init;
+    SasProcessor p;
+    readySlot(p, 4, twoStageUserRecipe("On the page"));
+    const int amp = p.userSlotFirst() + 4;
+    std::unique_ptr<juce::AudioProcessorEditor> ed(p.createEditor());
+    auto* se = dynamic_cast<SasEditor*>(ed.get());
+    REQUIRE(se != nullptr);
+    ed->setSize(1000, 560);
+    se->selectPage(2);
+    auto& page = se->circuitPage();
+    // The builder's drawing is on the page, its parts editable.
+    int g1 = -1, g2 = -1;
+    for (int i = 0; i < page.editableCount(); ++i) {
+        if (page.editableName(i) == "G1_RK") g1 = i;
+        if (page.editableName(i) == "G2_RK") g2 = i;
+    }
+    REQUIRE(g1 >= 0);
+    REQUIRE(g2 >= 0);
+    CHECK(page.userEdit("G2_RK") == CircuitPage::UserEdit::Played);
+    p.setPartFactor(amp, kBreakingPart, kBreakingFactor);
+    CHECK(page.userEdit("G2_RK") == CircuitPage::UserEdit::Checking);
+    CHECK(page.userEdit("G1_RK") == CircuitPage::UserEdit::Played);
+    REQUIRE(waitForUserAmp(p, 4, 120) == UserState::Failed);
+    CHECK(page.userEdit("G2_RK") == CircuitPage::UserEdit::Refused);
+    CHECK(page.editableText(g2) == "27k");  // the page shows what the player asked for
+    // A step on another part waits on the page (Checking) until it is sent, then is validated with the refused one.
+    page.editValue(g1, 1);
+    CHECK(page.userEdit("G1_RK") == CircuitPage::UserEdit::Checking);
+    page.hoverValue(g2);
+    page.tick();
+    if (const char* dir = std::getenv("SAS_SCREENSHOT_DIR")) {  // what a refused and a pending edit look like
+        const auto img = ed->createComponentSnapshot(ed->getLocalBounds(), true, 1.0f);
+        juce::File(dir).createDirectory();
+        juce::FileOutputStream out(juce::File(dir).getChildFile("circuit_user_edit.png"));
+        if (out.openedOk()) {
+            out.setPosition(0);
+            out.truncate();
+            juce::PNGImageFormat().writeImageToStream(img, out);
+        }
+    }
+    page.hoverValue(-1);
+    page.applyEdits();
+    CHECK(p.userAmpStatus(4).state == UserState::Building);
+    CHECK(p.partFactor(amp, "G1_RK") > 1.0);
+    CHECK(p.partFactor(amp, kBreakingPart) == kBreakingFactor);
+    CHECK(waitForUserAmp(p, 4, 120) == UserState::Failed);  // the refused part is still there
+}
+
+// ------------------------------------------------------------------ the Builder page
+
+namespace {
+
+int gainCount(const sas::AmpRecipe& r) {
+    return int(std::count_if(r.blocks.begin(), r.blocks.end(), [](const sas::BlockInstance& b) { return b.kind == "gain"; }));
+}
+
+int blockIndex(const sas::AmpRecipe& r, const std::string& instance) {
+    for (std::size_t i = 0; i < r.blocks.size(); ++i)
+        if (r.blocks[i].instance == instance) return int(i);
+    return -1;
+}
+
+// An editor whose Builder page shows user slot `slot`, which holds `recipe` (set, not waited for) and is selected in lane A.
+struct BuilderRig {
+    SasProcessor p;
+    std::unique_ptr<juce::AudioProcessorEditor> ed;
+    SasEditor* se = nullptr;
+    BuilderRig() {
+        p.prepareToPlay(48000.0, 512);
+        ed.reset(p.createEditor());
+        se = dynamic_cast<SasEditor*>(ed.get());
+        ed->setSize(1000, 560);
+    }
+    void show(int slot, const sas::AmpRecipe& recipe) {
+        p.setUserRecipe(slot, recipe);
+        setParam(p, ids::amp, float(p.userSlotFirst() + slot));
+        se->selectPage(3);
+        se->builderPage().setSlot(slot);
+        se->builderPage().refresh();
+    }
+};
+
+}  // namespace
+
+TEST_CASE("the Builder page builds a recipe card by card", "[ui]") {
+    JuceInit init;
+    BuilderRig rig;
+    REQUIRE(rig.se != nullptr);
+    rig.show(2, twoStageUserRecipe("Cards"));
+    auto& page = rig.se->builderPage();
+    REQUIRE(page.cardCount() == 7);  // input, two gain stages, stack, master, inverter, power
+    // A variant swapped: the block keeps its instance and its place.
+    page.clickCard(1);
+    CHECK(page.selectedCard() == 1);
+    CHECK(page.variantCount() == int(sas::embeddedBlocks().variants("gain").size()));
+    page.clickVariant("hot");
+    auto r = *rig.p.userRecipe(2);
+    CHECK(r.blocks[1].instance == "G1");
+    CHECK(r.blocks[1].variant == "hot");
+    CHECK(page.cardVariant(1) == tr("Hot gain stage"));
+    // A gain stage added after the second one (card 2): a normal stage at index 3 with a fresh instance id.
+    CHECK(page.addVisible(2));
+    page.clickAdd(2);
+    r = *rig.p.userRecipe(2);
+    REQUIRE(r.blocks.size() == 8);
+    CHECK(r.blocks[3].kind == "gain");
+    CHECK(r.blocks[3].variant == "normal");
+    CHECK(r.blocks[3].instance == "G3");
+    CHECK(r.nextInstance == 4);
+    CHECK(r.blocks[4].kind == "stack");
+    // An edit of the new stage, then the stage removed: it goes with its edits, the others stay.
+    rig.p.setPartFactor(rig.p.userSlotFirst() + 2, "G3_RK", 0.5);
+    rig.p.setPartFactor(rig.p.userSlotFirst() + 2, "G2_RK", 1.5);
+    page.refresh();
+    CHECK(page.removeVisible(3));
+    page.clickRemove(3);
+    r = *rig.p.userRecipe(2);
+    CHECK(blockIndex(r, "G3") == -1);
+    CHECK(r.partFactors.count("G3_RK") == 0);
+    CHECK(r.partFactors.at("G2_RK") == 1.5);
+    CHECK(gainCount(r) == 2);
+    // The first gain stage cannot be removed.
+    CHECK_FALSE(page.removeVisible(1));
+    page.clickRemove(1);
+    CHECK(gainCount(*rig.p.userRecipe(2)) == 2);
+    // Up to five stages; the "+" is hidden at five.
+    page.clickAdd(2);
+    page.clickAdd(2);
+    page.clickAdd(2);
+    r = *rig.p.userRecipe(2);
+    REQUIRE(gainCount(r) == 5);
+    CHECK(r.nextInstance == 7);  // G4, G5, G6: an instance id is never reused
+    for (int i = 0; i < page.cardCount(); ++i) CHECK_FALSE(page.addVisible(i));
+    CHECK(page.statusText() == tr(juce::String::fromUTF8("Building\xe2\x80\xa6")));
+    // A sixth one (the test hook goes past the hidden "+"): the builder refuses it, the page says why and the slot does not change.
+    page.clickAdd(1);
+    const auto after = *rig.p.userRecipe(2);
+    CHECK(after.blocks.size() == r.blocks.size());
+    CHECK(gainCount(after) == 5);
+    CHECK(page.statusText().startsWith(tr("Not built:")));
+    CHECK(page.statusText().length() > tr("Not built:").length() + 5);
+    // A cathode follower before the stack, and away again.
+    CHECK(page.followerAddVisible());
+    page.clickFollower();
+    r = *rig.p.userRecipe(2);
+    int stack = -1;
+    for (std::size_t i = 0; i < r.blocks.size(); ++i)
+        if (r.blocks[i].kind == "stack") stack = int(i);
+    REQUIRE(stack > 0);
+    CHECK(r.blocks[std::size_t(stack - 1)].kind == "follower");
+    CHECK_FALSE(page.followerAddVisible());
+    CHECK(page.removeVisible(stack - 1));
+    page.clickRemove(stack - 1);
+    for (const auto& b : rig.p.userRecipe(2)->blocks) CHECK(b.kind != "follower");
+}
+
+TEST_CASE("a variant swap on the Builder page keeps the edits of the parts the new variant has and drops the others", "[ui]") {
+    JuceInit init;
+    BuilderRig rig;
+    sas::AmpRecipe recipe = twoStageUserRecipe("Swap");
+    // The normal stage has RS, RK and the tube V; the clipping-diode stage has RK and V but no RS.
+    recipe.partFactors = {{"G1_RK", 0.5}, {"G1_RS", 2.0}, {"T:G1_V", 3.0}, {"G2_RK", 0.8}};
+    rig.show(1, recipe);
+    auto& page = rig.se->builderPage();
+    page.clickCard(1);
+    page.clickVariant("diodes");
+    const auto r = *rig.p.userRecipe(1);
+    CHECK(r.blocks[1].instance == "G1");
+    CHECK(r.blocks[1].variant == "diodes");
+    CHECK(r.partFactors.count("G1_RK") == 1);
+    CHECK(r.partFactors.count("T:G1_V") == 1);
+    CHECK(r.partFactors.count("G1_RS") == 0);
+    CHECK(r.partFactors.at("G2_RK") == 0.8);
+    CHECK(r.partFactors.size() == 3);
+}
+
+TEST_CASE("a gain stage is switched between a knob and fixed on the Builder page; a new stage comes fixed", "[ui]") {
+    JuceInit init;
+    BuilderRig rig;
+    sas::AmpRecipe recipe = twoStageUserRecipe("Fixed");
+    recipe.partFactors = {{"G2_RK", 0.5}, {"G2_VRT", 2.0}, {"G1_RK", 1.5}};
+    rig.show(1, recipe);
+    auto& page = rig.se->builderPage();
+    // No toggle until a gain card is selected; none on the other cards.
+    CHECK_FALSE(page.gainKnobToggleVisible());
+    page.clickCard(3);  // the stack
+    CHECK_FALSE(page.gainKnobToggleVisible());
+    page.clickCard(2);  // G2
+    REQUIRE(page.gainKnobToggleVisible());
+    CHECK(page.gainKnobShown());  // "Knob"
+    CHECK_FALSE(page.cardFixed(2));
+    page.clickGainKnob(false);  // "Fixed"
+    auto r = *rig.p.userRecipe(1);
+    CHECK(r.blocks[2].fixedGain);
+    CHECK_FALSE(r.blocks[1].fixedGain);
+    CHECK(page.cardFixed(2));
+    CHECK_FALSE(page.gainKnobShown());
+    CHECK(page.selectedCard() == 2);
+    // The edits of the parts that went with the pot are dropped, the others kept.
+    CHECK(r.partFactors == std::map<std::string, double>{{"G2_RK", 0.5}, {"G1_RK", 1.5}});
+    // An edit of the fixed resistors goes when the knob comes back.
+    rig.p.setPartFactor(rig.p.userSlotFirst() + 1, "G2_RFT", 0.8);
+    page.refresh();
+    page.clickGainKnob(true);
+    r = *rig.p.userRecipe(1);
+    CHECK_FALSE(r.blocks[2].fixedGain);
+    CHECK(r.partFactors == std::map<std::string, double>{{"G2_RK", 0.5}, {"G1_RK", 1.5}});
+    // "+" adds a fixed stage; the stage count limit is the same.
+    page.clickAdd(2);
+    r = *rig.p.userRecipe(1);
+    REQUIRE(r.blocks.size() == 8);
+    CHECK(r.blocks[3].kind == "gain");
+    CHECK(r.blocks[3].fixedGain);
+    CHECK(page.cardFixed(3));
+    page.clickAdd(3);
+    page.clickAdd(3);
+    REQUIRE(gainCount(*rig.p.userRecipe(1)) == 5);
+    for (int i = 0; i < page.cardCount(); ++i) CHECK_FALSE(page.addVisible(i));
+    // Five stages with two knobs: the amp has volume and volume2 only.
+    const auto def = sas::loadBuiltAmp(sas::buildAmp(*rig.p.userRecipe(1), sas::embeddedBlocks()));
+    std::vector<std::string> gains;
+    for (const auto& k : def.preamp.knobs)
+        for (const auto& slot : sas::builtGainSlots())
+            if (k.name == slot) gains.push_back(slot);
+    CHECK(gains == std::vector<std::string>{"volume", "volume2"});
+}
+
+TEST_CASE("the Circuit page edits a fixed stage's resistors like any part", "[ui]") {
+    JuceInit init;
+    SasProcessor p;
+    sas::AmpRecipe r = twoStageUserRecipe("Fixed on the page");
+    r.blocks[2].fixedGain = true;  // G2
+    readySlot(p, 4, r);
+    std::unique_ptr<juce::AudioProcessorEditor> ed(p.createEditor());
+    auto* se = dynamic_cast<SasEditor*>(ed.get());
+    REQUIRE(se != nullptr);
+    ed->setSize(1000, 560);
+    se->selectPage(2);
+    auto& page = se->circuitPage();
+    int top = -1, bottom = -1;
+    for (int i = 0; i < page.editableCount(); ++i) {
+        CHECK(page.editableName(i) != "G2_VRT");
+        if (page.editableName(i) == "G2_RFT") top = i;
+        if (page.editableName(i) == "G2_RFB") bottom = i;
+    }
+    REQUIRE(top >= 0);
+    REQUIRE(bottom >= 0);
+    CHECK(page.editableText(top).endsWith("k"));
+    const juce::String before = page.editableText(bottom);
+    page.editValue(bottom, 1);  // a step up: the page shows it at once (it goes to the amp a moment later)
+    CHECK(page.editableText(bottom) != before);
+    CHECK(page.userEdit("G2_RFB") == CircuitPage::UserEdit::Checking);
+}
+
+TEST_CASE("a new amp's first stage has a knob", "[ui]") {
+    JuceInit init;
+    BuilderRig rig;
+    rig.se->selectPage(3);
+    auto& page = rig.se->builderPage();
+    page.setSlot(-1);
+    page.refresh();
+    page.clickNewAmp();
+    const auto r = rig.p.userRecipe(0);
+    REQUIRE(r.has_value());
+    for (const auto& b : r->blocks) CHECK_FALSE(b.fixedGain);
+}
+
+TEST_CASE("the Builder page creates a new amp in the first empty slot", "[ui]") {
+    JuceInit init;
+    const auto before = i18n::active();
+    i18n::useForSession(i18n::Language::English);
+    BuilderRig rig;
+    rig.p.setUserRecipe(0, twoStageUserRecipe("Taken 1"));
+    rig.p.setUserRecipe(1, twoStageUserRecipe("Taken 2"));
+    rig.se->selectPage(3);
+    auto& page = rig.se->builderPage();
+    page.setSlot(-1);
+    page.refresh();
+    CHECK(page.newAmpVisible());
+    CHECK(page.cardCount() == 0);
+    page.clickNewAmp();
+    const auto r = rig.p.userRecipe(2);
+    REQUIRE(r.has_value());
+    CHECK(r->name == "My amp");
+    CHECK_FALSE(r->id.empty());
+    CHECK(r->colour == BuilderPage::colours()[0].toStdString());
+    const std::vector<std::pair<std::string, std::string>> expected{{"input", "high"}, {"gain", "normal"}, {"stack", "marshall"},
+                                                                    {"master", "volume"}, {"pi", "longtail"}, {"power", "el34x4"}};
+    REQUIRE(r->blocks.size() == expected.size());
+    for (std::size_t i = 0; i < expected.size(); ++i) {
+        CHECK(r->blocks[i].kind == expected[i].first);
+        CHECK(r->blocks[i].variant == expected[i].second);
+    }
+    CHECK(rig.p.selectedAmpIndex() == rig.p.userSlotFirst() + 2);
+    CHECK(page.slot() == 2);
+    CHECK(page.cardCount() == 6);
+    CHECK_FALSE(page.newAmpVisible());
+    // The name and the colour go through the recipe; an empty name falls back to "My amp".
+    page.setName(juce::String::fromUTF8("Caf\xc3\xa9 amp"));
+    CHECK(rig.p.userRecipe(2)->name == "Caf\xc3\xa9 amp");
+    page.setName("  ");
+    CHECK(rig.p.userRecipe(2)->name == "My amp");
+    page.clickColour(3);
+    CHECK(rig.p.userRecipe(2)->colour == BuilderPage::colours()[3].toStdString());
+    // Every slot taken: no new amp, it would overwrite one of the player's (see the test below).
+    for (int s = 3; s < SasProcessor::kUserSlots; ++s) rig.p.setUserRecipe(s, twoStageUserRecipe("Full"));
+    page.setSlot(-1);
+    page.clickNewAmp();
+    CHECK(rig.p.userRecipe(0)->name == "Taken 1");
+    CHECK(page.slot() == -1);
+    i18n::useForSession(before);
+}
+
+TEST_CASE("every Builder string has a translation in every language", "[i18n]") {
+    JuceInit init;
+    const auto before = i18n::active();
+    const auto keys = BuilderPage::strings();
+    CHECK(keys.size() > 30);
+    // Every label of the catalogue is among them, but the power sections' (tube counts and tube names: proper names).
+    for (const char* kind : {"input", "gain", "follower", "stack", "master", "pi", "power"})
+        for (const auto* v : sas::embeddedBlocks().variants(kind)) {
+            INFO(v->label);
+            CHECK((keys.contains(juce::String(v->label)) || std::string(kind) == "power"));
+        }
+    for (auto lang : {i18n::Language::Spanish, i18n::Language::Portuguese, i18n::Language::Italian, i18n::Language::Chinese, i18n::Language::French,
+                      i18n::Language::German, i18n::Language::Japanese, i18n::Language::Russian, i18n::Language::Korean}) {
+        i18n::useForSession(lang);
+        for (const auto& k : keys) {
+            INFO("language " << int(lang) << ": " << k);
+            CHECK(tr(k) != k);
+            CHECK(tr(k).isNotEmpty());
+        }
+    }
+    i18n::useForSession(before);
+}
+
+// Not a test: the Builder page of a three-stage amp, a five-stage amp and a refused one, in English and in German (long words), into the
+// folder named by SAS_SCREENSHOT_DIR.
+TEST_CASE("the Builder page can be rendered to a picture", "[.screenshots]") {
+    JuceInit init;
+    const char* dir = std::getenv("SAS_SCREENSHOT_DIR");
+    if (!dir) { SKIP("SAS_SCREENSHOT_DIR is not set"); }
+    juce::File(dir).createDirectory();
+    const auto before = i18n::active();
+    auto save = [&](juce::Component& c, const juce::String& name) {
+        const auto img = c.createComponentSnapshot(c.getLocalBounds(), true, 1.0f);
+        juce::FileOutputStream out(juce::File(dir).getChildFile(name));
+        REQUIRE(out.openedOk());
+        out.setPosition(0);
+        out.truncate();
+        juce::PNGImageFormat().writeImageToStream(img, out);
+    };
+    for (auto lang : {i18n::Language::English, i18n::Language::German, i18n::Language::French, i18n::Language::Japanese}) {
+        i18n::useForSession(lang);
+        const juce::String suffix = lang == i18n::Language::English ? "en" : lang == i18n::Language::German ? "de" : lang == i18n::Language::French ? "fr" : "ja";
+        {  // three stages, waited until Ready, the second stage selected
+            BuilderRig rig;
+            sas::AmpRecipe r = twoStageUserRecipe("Three of them");
+            r.blocks.insert(r.blocks.begin() + 3, {"G3", "gain", "hot", 1});
+            r.nextInstance = 4;
+            rig.show(0, r);
+            waitForUserAmp(rig.p, 0, 120);
+            rig.se->refreshUserAmp();
+            rig.se->builderPage().refresh();
+            rig.se->builderPage().clickCard(2);
+            save(*rig.ed, "builder_3_" + suffix + ".png");
+        }
+        {  // five stages and a follower, waited until it is done, the power section selected
+            BuilderRig rig;
+            sas::AmpRecipe r = twoStageUserRecipe("Five of them");
+            r.blocks.insert(r.blocks.begin() + 3, {{"G3", "gain", "normal", 1}, {"G4", "gain", "normal", 1}, {"G5", "gain", "normal", 1}, {"F6", "follower", "cf", 1}});
+            r.blocks[std::size_t(r.blocks.size()) - 4].variant = "fender";  // the stack (Task 10: five stages pass with it)
+            r.nextInstance = 7;
+            rig.show(1, r);
+            waitForUserAmp(rig.p, 1, 120);
+            rig.se->refreshUserAmp();
+            rig.se->builderPage().refresh();
+            rig.se->builderPage().clickCard(int(r.blocks.size()) - 1);
+            save(*rig.ed, "builder_5_" + suffix + ".png");
+        }
+        {  // Task 14: five stages with one gain knob (the second to fifth fixed), a fixed stage selected; then its Circuit page
+            BuilderRig rig;
+            sas::AmpRecipe r = twoStageUserRecipe("One knob");
+            r.blocks.insert(r.blocks.begin() + 3, {{"G3", "gain", "hot", 1}, {"G4", "gain", "diodes", 1}, {"G5", "gain", "normal", 1}});
+            r.blocks[std::size_t(r.blocks.size()) - 4].variant = "fender";
+            for (auto& b : r.blocks) b.fixedGain = b.kind == "gain" && b.instance != "G1";
+            r.nextInstance = 6;
+            rig.show(3, r);
+            waitForUserAmp(rig.p, 3, 120);
+            rig.se->refreshUserAmp();
+            rig.se->builderPage().refresh();
+            rig.se->builderPage().clickCard(3);
+            save(*rig.ed, "builder_1knob_" + suffix + ".png");
+            rig.se->selectPage(2);
+            save(*rig.ed, "builder_1knob_circuit_" + suffix + ".png");
+            rig.ed->setSize(1600, 1000);
+            save(*rig.ed, "builder_1knob_circuit_big_" + suffix + ".png");
+        }
+        {  // refused: the breaking edit of the five-stage amp tests
+            BuilderRig rig;
+            sas::AmpRecipe r = twoStageUserRecipe("Refused one");
+            r.partFactors[kBreakingPart] = kBreakingFactor;
+            rig.show(2, r);
+            waitForUserAmp(rig.p, 2, 120);
+            rig.se->refreshUserAmp();
+            rig.se->builderPage().refresh();
+            rig.se->builderPage().clickCard(2);
+            save(*rig.ed, "builder_failed_" + suffix + ".png");
+        }
+        {  // no user amp selected
+            BuilderRig rig;
+            rig.se->selectPage(3);
+            rig.se->builderPage().setSlot(-1);
+            rig.se->builderPage().refresh();
+            save(*rig.ed, "builder_empty_" + suffix + ".png");
+        }
+    }
+    i18n::useForSession(before);
+}
+
+TEST_CASE("after a Builder change the editor shows the new amp and the Circuit page its drawing", "[ui]") {
+    JuceInit init;
+    BuilderRig rig;
+    rig.show(3, twoStageUserRecipe("Redrawn"));
+    REQUIRE(waitForUserAmp(rig.p, 3, 120) == UserState::Ready);
+    rig.se->refreshUserAmp();
+    const int before = rig.se->circuitPage().stageCount();
+    const int wires = rig.se->circuitPage().wireCount();
+    auto& page = rig.se->builderPage();
+    page.refresh();
+    CHECK(page.statusText() == tr("Ready: stable, level matched"));
+    page.clickAdd(2);
+    REQUIRE(waitForUserAmp(rig.p, 3, 120) == UserState::Ready);
+    rig.se->refreshUserAmp();
+    CHECK(rig.se->circuitPage().stageCount() == before + 1);  // the third stage's meter
+    CHECK(rig.se->circuitPage().wireCount() > wires);
+}
+
+namespace {
+
+// The room the header gave the amp's title before the Builder tab existed (the layout of 39cdb8d, recomputed here from the three tabs' own
+// best widths, which do not depend on the layout): what the title must still have.
+int titleRoomWithThreeTabs(SasEditor& ed, float textWidth) {
+    int head = ed.getWidth() - 200;  // the editor's 12 px padding on both sides, the 168 px amp column and its 8 px gap
+    head -= std::max(58, ed.pageTab(2).getBestWidthForHeight(28)) + 4 + std::max(58, ed.pageTab(1).getBestWidthForHeight(28)) + 4 +
+            std::max(54, ed.pageTab(0).getBestWidthForHeight(28)) + 14;
+    auto groupWidth = [](int bar) { return 74 + 2 * (bar + 4 + 66 + 4 + 32) + 14; };
+    const int need = int(textWidth) + 24;
+    int bar = 104;
+    while (bar > 24 && head - groupWidth(bar) < need) bar -= 8;
+    return std::max(40, head - groupWidth(bar) - 6);
+}
+
+}  // namespace
+
+TEST_CASE("the header shows the amp's name in every language as it did before the Builder tab", "[ui][i18n]") {
+    JuceInit init;
+    const auto before = i18n::active();
+    SasProcessor p;
+    p.prepareToPlay(48000.0, 512);
+    p.setUserRecipe(0, twoStageUserRecipe("Blackface Clean 2"));
+    REQUIRE(waitForUserAmp(p, 0, 120) == UserState::Ready);
+    // The factory amp with the widest name at the title's font.
+    int widest = 0;
+    float widestW = 0.0f;
+    for (int a = 0; a < p.userSlotFirst(); ++a) {
+        juce::GlyphArrangement g;
+        g.addLineOfText(juce::Font(AmpLookAndFeel::font(26.0f, true, 0.02f)), juce::String(p.amps()[std::size_t(a)].name), 0.0f, 0.0f);
+        if (g.getBoundingBox(0, -1, true).getWidth() > widestW) {
+            widestW = g.getBoundingBox(0, -1, true).getWidth();
+            widest = a;
+        }
+    }
+    const bool print = std::getenv("SAS_PRINT_TITLES") != nullptr;
+    for (auto lang : {i18n::Language::English, i18n::Language::Spanish, i18n::Language::Portuguese, i18n::Language::Italian, i18n::Language::Chinese,
+                      i18n::Language::French, i18n::Language::German, i18n::Language::Japanese, i18n::Language::Russian, i18n::Language::Korean}) {
+        i18n::useForSession(lang);
+        std::unique_ptr<juce::AudioProcessorEditor> base(p.createEditor());
+        auto* ed = dynamic_cast<SasEditor*>(base.get());
+        REQUIRE(ed != nullptr);
+        for (int width : {1000, 920}) {
+            base->setSize(width, 560);
+            for (int amp : {widest, p.userSlotFirst()}) {
+                setParam(p, ids::amp, float(amp));
+                ed->refreshUserAmp();
+                ed->resized();
+                const float text = ed->titleTextWidth();
+                const int room = ed->titleBounds().getWidth(), old = titleRoomWithThreeTabs(*ed, text);
+                if (print)
+                    std::printf("%-10s %4d  %-20s text %4.0f  room before %4d  now %4d\n", i18n::languageName(lang).toRawUTF8(), width,
+                                ed->titleText().toRawUTF8(), text, old, room);
+                INFO("language " << int(lang) << ", width " << width << ", " << ed->titleText() << ": text " << text << ", room " << room << ", before " << old);
+                CHECK(room >= std::min(old, int(std::ceil(text))));  // as visible as before: all of it if it all showed, else no less room
+                if (width == 1000) CHECK(text * 0.5f <= float(room));  // paint squeezes it down to half before it cuts it with "..."
+            }
+        }
+    }
+    i18n::useForSession(before);
+}
+
+TEST_CASE("a new build of a user amp keeps the Circuit page's pending edit and hover", "[ui]") {
+    JuceInit init;
+    SasProcessor p;
+    readySlot(p, 4, twoStageUserRecipe("Two quick edits"));
+    const int amp = p.userSlotFirst() + 4;
+    std::unique_ptr<juce::AudioProcessorEditor> ed(p.createEditor());
+    auto* se = dynamic_cast<SasEditor*>(ed.get());
+    REQUIRE(se != nullptr);
+    ed->setSize(1000, 560);
+    se->refreshUserAmp();
+    se->selectPage(2);
+    auto& page = se->circuitPage();
+    int g1 = -1, g2 = -1;
+    for (int i = 0; i < page.editableCount(); ++i) {
+        if (page.editableName(i) == "G1_RK") g1 = i;
+        if (page.editableName(i) == "G2_RK") g2 = i;
+    }
+    REQUIRE(g1 >= 0);
+    REQUIRE(g2 >= 0);
+    // The first edit is sent and validated; the second waits on the page (inside its 350 ms) while the first build lands.
+    page.editValue(g1, 1);
+    page.applyEdits();
+    REQUIRE(p.userAmpStatus(4).state == UserState::Building);
+    page.editValue(g2, 1);
+    page.hoverValue(g2);
+    REQUIRE(waitForUserAmp(p, 4, 120) == UserState::Ready);  // the first edit's build is installed
+    se->refreshUserAmp();                                     // what the editor's timer does next
+    CHECK(page.userEdit("G2_RK") == CircuitPage::UserEdit::Checking);  // still waiting to be sent
+    CHECK(page.hovering());
+    page.applyEdits();
+    REQUIRE(waitForUserAmp(p, 4, 120) == UserState::Ready);
+    const auto r = *p.userRecipe(4);
+    CHECK(r.partFactors.count("G1_RK") == 1);
+    CHECK(r.partFactors.count("G2_RK") == 1);
+    CHECK(p.partFactor(amp, "G2_RK") > 1.0);
+}
+
+TEST_CASE("New amp never overwrites a user amp: with every slot in use it is disabled", "[ui]") {
+    JuceInit init;
+    BuilderRig rig;
+    for (int s = 0; s < SasProcessor::kUserSlots; ++s) rig.p.setUserRecipe(s, twoStageUserRecipe("Mine " + std::to_string(s + 1)));
+    rig.se->selectPage(3);
+    auto& page = rig.se->builderPage();
+    page.setSlot(-1);
+    page.refresh();
+    CHECK(page.newAmpVisible());
+    CHECK_FALSE(page.newAmpEnabled());
+    CHECK(page.newAmpTooltip() == tr("All user amp slots are in use."));
+    page.clickNewAmp();
+    for (int s = 0; s < SasProcessor::kUserSlots; ++s) CHECK(rig.p.userRecipe(s)->name == "Mine " + std::to_string(s + 1));
+    CHECK(page.slot() == -1);
+}
+
+TEST_CASE("New amp on an empty user slot selected in lane A makes the amp there", "[ui]") {
+    JuceInit init;
+    BuilderRig rig;
+    for (int s = 0; s < SasProcessor::kUserSlots; ++s)
+        if (s != 5 && s != 6) rig.p.setUserRecipe(s, twoStageUserRecipe("Mine " + std::to_string(s + 1)));
+    rig.se->selectPage(3);
+    auto& page = rig.se->builderPage();
+    page.setSlot(6);  // slot 6 is selected and empty (5, the first empty one, is not)
+    page.refresh();
+    CHECK(page.newAmpVisible());
+    CHECK(page.newAmpEnabled());
+    page.clickNewAmp();
+    REQUIRE(rig.p.userRecipe(6).has_value());
+    CHECK(rig.p.userRecipe(6)->blocks.size() == 6);
+    CHECK_FALSE(rig.p.userRecipe(5).has_value());
+    CHECK(rig.p.userRecipe(0)->name == "Mine 1");
+}
+
+// ------------------------------------------------------------------ the library in the plugin (My amps)
+
+namespace {
+
+// SAS_LIBRARY_DIR on a new temp folder for one test; the old value comes back (and the folder goes) when it ends.
+struct TempLibrary {
+    juce::File dir;
+    std::string saved;
+    TempLibrary() {
+        const char* old = std::getenv("SAS_LIBRARY_DIR");
+        saved = old ? old : "";
+        dir = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("sas_library_" + juce::String(juce::Random::getSystemRandom().nextInt64()));
+        setLibraryDir(dir.getFullPathName().toStdString());
+    }
+    ~TempLibrary() {
+        setLibraryDir(saved);
+        dir.deleteRecursively();
+    }
+    sas::AmpLibrary lib() const { return sas::AmpLibrary(std::filesystem::path(dir.getFullPathName().toWideCharPointer())); }
+};
+
+// Takes in the result of the "Save to My amps" check (the editor's timer does it) until the page is no longer checking.
+bool waitForSave(BuilderPage& page, int seconds = 120) {
+    for (int i = 0; i < seconds * 100 && page.saving(); ++i) {
+        juce::Thread::sleep(10);
+        page.pollSave();
+    }
+    return !page.saving();
+}
+
+UserAmpStatus passes(const sas::AmpRecipe&) { return {UserAmpStatus::State::Ready, {}}; }
+
+}  // namespace
+
+TEST_CASE("saving a user amp puts it in My amps and loads it into another project", "[ui]") {
+    JuceInit init;
+    TempLibrary lib;
+    const sas::AmpRecipe r = twoStageUserRecipe("Library Lead");
+    double soundA = 0.0;
+    {
+        BuilderRig rig;
+        rig.show(2, r);
+        REQUIRE(waitForUserAmp(rig.p, 2) == UserAmpStatus::State::Ready);
+        auto& page = rig.se->builderPage();
+        page.refresh();
+        CHECK(page.saveEnabled());
+        page.clickSave();  // the real Full check, on the processor's checking thread
+        CHECK(page.saving());
+        CHECK_FALSE(page.saveEnabled());
+        CHECK(page.statusText() == tr(juce::String::fromUTF8("Checking for the library\xe2\x80\xa6")));
+        REQUIRE(waitForSave(page));
+        INFO(page.statusText());
+        CHECK(page.statusText() == tr("Saved to My amps"));
+        CHECK(page.saveEnabled());
+        const auto entries = lib.lib().list();
+        REQUIRE(entries.size() == 1);
+        CHECK(entries[0].id == r.id);
+        CHECK(entries[0].name == "Library Lead");
+        CHECK(entries[0].path.filename().string() == "Library Lead.sasamp");
+        REQUIRE(rig.se->libraryEntries().size() == 1);  // the editor's list was told
+        CHECK(rig.se->libraryEntries()[0].id == r.id);
+        CHECK(page.updateEnabled());
+        REQUIRE(playUntilRunning(rig.p, rig.p.userSlotFirst() + 2));
+        const auto out = run(rig.p, 40);
+        REQUIRE(finiteAndAudible(out));
+        soundA = rms(out);
+    }
+    {
+        BuilderRig rig;  // project B: every slot empty; lane A on slot 6, empty
+        setParam(rig.p, ids::amp, float(rig.p.userSlotFirst() + 5));
+        rig.se->reloadLibrary();
+        REQUIRE(rig.se->libraryEntries().size() == 1);
+        CHECK(rig.se->libraryEntries()[0].name == "Library Lead");
+        CHECK(rig.se->libraryEntryEnabled(0));
+        rig.se->chooseLibraryAmp(0);
+        REQUIRE(rig.p.userRecipe(5).has_value());  // the selected empty slot
+        CHECK(sas::recipeToJson(*rig.p.userRecipe(5)) == sas::recipeToJson(r));
+        CHECK(rig.p.userRecipe(5)->id == r.id);
+        for (int s = 0; s < SasProcessor::kUserSlots; ++s)
+            if (s != 5) CHECK_FALSE(rig.p.userRecipe(s).has_value());
+        CHECK(rig.p.selectedAmpIndex() == rig.p.userSlotFirst() + 5);
+        REQUIRE(waitForUserAmp(rig.p, 5) == UserAmpStatus::State::Ready);
+        REQUIRE(playUntilRunning(rig.p, rig.p.userSlotFirst() + 5));
+        const auto out = run(rig.p, 40);
+        REQUIRE(finiteAndAudible(out));
+        CHECK(rms(out) == Catch::Approx(soundA).epsilon(0.02));
+    }
+}
+
+TEST_CASE("a library file edited on disk does not change a project until Update from library", "[ui]") {
+    JuceInit init;
+    TempLibrary lib;
+    const sas::AmpRecipe r = twoStageUserRecipe("Disk Amp");
+    REQUIRE(lib.lib().save(r, false) == sas::AmpLibrary::SaveResult::Saved);
+    BuilderRig rig;
+    rig.show(1, r);
+    auto& page = rig.se->builderPage();
+    rig.se->reloadLibrary();
+    CHECK(page.updateEnabled());
+
+    // Someone edits the file: a third stage, same id.
+    sas::AmpRecipe edited = r;
+    edited.blocks.insert(edited.blocks.begin() + 3, {"G3", "gain", "normal", sas::embeddedBlocks().find("gain", "normal", 0)->version});
+    edited.nextInstance = 4;
+    REQUIRE(lib.lib().save(edited, false) == sas::AmpLibrary::SaveResult::Saved);
+    REQUIRE(lib.lib().list().size() == 1);
+    rig.se->reloadLibrary();
+    page.refresh();
+    rig.se->refreshUserAmp();
+    CHECK(sas::recipeToJson(*rig.p.userRecipe(1)) == sas::recipeToJson(r));
+    // Reopening the project does not read the library either.
+    juce::MemoryBlock state;
+    rig.p.getStateInformation(state);
+    {
+        SasProcessor q;
+        q.setStateInformation(state.getData(), int(state.getSize()));
+        REQUIRE(q.userRecipe(1).has_value());
+        CHECK(sas::recipeToJson(*q.userRecipe(1)) == sas::recipeToJson(r));
+    }
+    // Saying no to the confirmation changes nothing.
+    page.setUpdateConfirmAnswer(false);
+    page.clickUpdate();
+    CHECK(sas::recipeToJson(*rig.p.userRecipe(1)) == sas::recipeToJson(r));
+    page.setUpdateConfirmAnswer(true);
+    page.clickUpdate();
+    CHECK(sas::recipeToJson(*rig.p.userRecipe(1)) == sas::recipeToJson(edited));
+    CHECK(page.cardCount() == 8);
+    CHECK(page.statusText() == tr("Updated from My amps"));
+    REQUIRE(waitForUserAmp(rig.p, 1) == UserAmpStatus::State::Ready);
+}
+
+TEST_CASE("Update from library discards the project's edits", "[ui]") {
+    JuceInit init;
+    TempLibrary lib;
+    const sas::AmpRecipe r = twoStageUserRecipe("Clean Copy");
+    REQUIRE(lib.lib().save(r, false) == sas::AmpLibrary::SaveResult::Saved);
+    sas::AmpRecipe mine = r;  // the project's copy, edited
+    mine.partFactors["G1_RK"] = 1.5;
+    mine.partFactors["T:G2_V"] = 0.9;
+    mine.colour = "#305080";
+    mine.blocks[1].variant = "hot";
+    BuilderRig rig;
+    rig.show(0, mine);
+    auto& page = rig.se->builderPage();
+    rig.se->reloadLibrary();
+    REQUIRE(page.updateEnabled());
+    page.setUpdateConfirmAnswer(true);
+    page.clickUpdate();
+    REQUIRE(rig.p.userRecipe(0).has_value());
+    CHECK(rig.p.userRecipe(0)->partFactors.empty());
+    CHECK(sas::recipeToJson(*rig.p.userRecipe(0)) == sas::recipeToJson(r));
+    CHECK(page.cardVariant(1) == tr(juce::String(sas::embeddedBlocks().find("gain", "normal", 0)->label)));
+}
+
+TEST_CASE("a corrupt library file shows a message and the plugin keeps running", "[ui]") {
+    JuceInit init;
+    TempLibrary lib;
+    REQUIRE(lib.dir.createDirectory());
+    REQUIRE(lib.dir.getChildFile("Broken.sasamp").replaceWithText("{ \"format\": 1, \"id\": "));
+    const sas::AmpRecipe r = twoStageUserRecipe("Soon Broken");
+    REQUIRE(lib.lib().save(r, false) == sas::AmpLibrary::SaveResult::Saved);
+    BuilderRig rig;
+    rig.se->reloadLibrary();
+    REQUIRE(rig.se->libraryEntries().size() == 1);  // the corrupt file cannot be chosen...
+    CHECK(rig.se->libraryEntries()[0].name == "Soon Broken");
+    {  // ...and the note under the list says which file and why, as soon as the library is read
+        INFO(rig.se->libraryMessage());
+        CHECK(rig.se->libraryMessage().startsWith(tr("Could not read from My amps:")));
+        CHECK(rig.se->libraryMessage().contains("Broken.sasamp"));
+        CHECK(rig.se->libraryMessage().contains("not valid JSON"));
+    }
+    // The listed file goes bad before it is chosen.
+    REQUIRE(lib.dir.getChildFile("Soon Broken.sasamp").replaceWithText("not json at all"));
+    rig.se->chooseLibraryAmp(0);
+    for (int s = 0; s < SasProcessor::kUserSlots; ++s) CHECK_FALSE(rig.p.userRecipe(s).has_value());
+    INFO(rig.se->libraryMessage());
+    CHECK(rig.se->libraryMessage().startsWith(tr("Could not load from My amps:")));
+    CHECK(rig.se->libraryMessage().length() > tr("Could not load from My amps:").length() + 3);  // with the reason
+    rig.se->reloadLibrary();
+    CHECK(rig.se->libraryEntries().empty());
+    CHECK(finiteAndAudible(run(rig.p, 20)));
+}
+
+namespace {
+
+// The text of `r` as a library file, with the first `from` replaced by `to`.
+std::string recipeTextWith(const sas::AmpRecipe& r, const std::string& from, const std::string& to) {
+    std::string text = sas::recipeToJson(r);
+    const auto at = text.find(from);
+    REQUIRE(at != std::string::npos);
+    return text.replace(at, from.size(), to);
+}
+
+juce::ListBox* findAmpList(juce::Component& c) {
+    for (auto* child : c.getChildren()) {
+        if (auto* box = dynamic_cast<juce::ListBox*>(child); box && box->getName() == "amps") return box;
+        if (auto* box = findAmpList(*child)) return box;
+    }
+    return nullptr;
+}
+
+}  // namespace
+
+TEST_CASE("a library file naming a block variant or version the plugin does not have is not loaded and says why", "[ui]") {
+    JuceInit init;
+    TempLibrary lib;
+    REQUIRE(lib.dir.createDirectory());
+    const sas::AmpRecipe r = twoStageUserRecipe("From The Future");
+    std::string file, expect;
+    SECTION("an unknown variant") {
+        file = "Ghost Variant.sasamp";
+        REQUIRE(lib.dir.getChildFile(file).replaceWithText(recipeTextWith(r, "\"normal\"", "\"ghost\"")));
+        expect = "gain/ghost";
+    }
+    SECTION("an unknown version") {
+        file = "Newer Version.sasamp";
+        REQUIRE(lib.dir.getChildFile(file).replaceWithText(recipeTextWith(r, "\"version\": 1", "\"version\": 99")));
+        expect = "version 99";
+    }
+    BuilderRig rig;
+    rig.se->reloadLibrary();
+    CHECK(rig.se->libraryEntries().empty());  // nothing to choose: the amp cannot load
+    INFO(rig.se->libraryMessage());
+    CHECK(rig.se->libraryMessage().startsWith(tr("Could not read from My amps:")));
+    CHECK(rig.se->libraryMessage().contains(juce::String(file)));
+    CHECK(rig.se->libraryMessage().contains("block "));  // the reason names the block
+    CHECK(rig.se->libraryMessage().contains(juce::String(expect)));
+    for (int s = 0; s < SasProcessor::kUserSlots; ++s) CHECK_FALSE(rig.p.userRecipe(s).has_value());
+    CHECK(finiteAndAudible(run(rig.p, 20)));
+    // Once the file is gone the note goes too.
+    REQUIRE(lib.dir.getChildFile(file).deleteFile());
+    rig.se->reloadLibrary();
+    CHECK(rig.se->libraryMessage().isEmpty());
+}
+
+TEST_CASE("reading an unchanged My amps again does not move the amp list", "[ui]") {
+    JuceInit init;
+    TempLibrary lib;
+    REQUIRE(lib.lib().save(twoStageUserRecipe("Still Here"), false) == sas::AmpLibrary::SaveResult::Saved);
+    BuilderRig rig;
+    auto* list = findAmpList(*rig.se);
+    REQUIRE(list != nullptr);
+    rig.se->reloadLibrary();
+    // The list scrolled away from the amp in use, as a player does to look for another one.
+    auto* view = list->getViewport();
+    REQUIRE(view != nullptr);
+    REQUIRE(view->getViewedComponent() != nullptr);
+    REQUIRE(view->getViewedComponent()->getHeight() > view->getViewHeight() + 200);  // the list scrolls
+    view->setViewPosition(0, view->getViewedComponent()->getHeight() - view->getViewHeight());
+    const int y = view->getViewPositionY();
+    REQUIRE(y > 0);
+    rig.se->reloadLibrary();
+    CHECK(view->getViewPositionY() == y);
+    rig.se->checkLibrary();  // the editor's periodic look at the folder: nothing changed, nothing read
+    CHECK(view->getViewPositionY() == y);
+    REQUIRE(rig.se->libraryEntries().size() == 1);
+    // A file added by hand is picked up by that look, and the list still stays where it is.
+    REQUIRE(lib.lib().save(twoStageUserRecipe("Copied In"), false) == sas::AmpLibrary::SaveResult::Saved);
+    rig.se->checkLibrary();
+    CHECK(rig.se->libraryEntries().size() == 2);
+    CHECK(view->getViewPositionY() == y);
+}
+
+TEST_CASE("a user amp that fails the full check is not saved to My amps", "[ui]") {
+    JuceInit init;
+    TempLibrary lib;
+    BuilderRig rig;
+    rig.show(3, twoStageUserRecipe("Squealer"));
+    auto& page = rig.se->builderPage();
+    // The Full grid's verdict is forced (a recipe that passes Reduced but fails Full takes minutes to find and depends on the engine).
+    page.setFullCheck([](const sas::AmpRecipe&) { return UserAmpStatus{UserAmpStatus::State::Failed, {"stage 2 squeals at full gain", "too loud"}}; });
+    page.clickSave();
+    REQUIRE(waitForSave(page, 30));
+    CHECK(page.statusText().startsWith(tr("Not saved:")));
+    CHECK(page.statusText().contains("stage 2 squeals at full gain"));
+    CHECK(page.statusTooltip().contains("too loud"));
+    CHECK(lib.lib().list().empty());
+    CHECK_FALSE(lib.dir.exists());
+    CHECK(page.saveEnabled());
+}
+
+TEST_CASE("saving to My amps does not block the editor", "[ui]") {
+    JuceInit init;
+    TempLibrary lib;
+    BuilderRig rig;
+    rig.show(0, twoStageUserRecipe("Slow Check"));
+    auto& page = rig.se->builderPage();
+    page.setFullCheck([](const sas::AmpRecipe& r) {
+        juce::Thread::sleep(1500);
+        return passes(r);
+    });
+    const auto t0 = juce::Time::getMillisecondCounterHiRes();
+    page.clickSave();
+    const double ms = juce::Time::getMillisecondCounterHiRes() - t0;
+    CHECK(ms < 300.0);
+    CHECK(page.saving());
+    CHECK_FALSE(page.saveEnabled());
+    CHECK(page.statusText() == tr(juce::String::fromUTF8("Checking for the library\xe2\x80\xa6")));
+    page.pollSave();  // still running: nothing yet
+    CHECK(page.saving());
+    CHECK(lib.lib().list().empty());
+    page.clickSave();  // a second press while checking does nothing
+    REQUIRE(waitForSave(page, 30));
+    CHECK(page.statusText() == tr("Saved to My amps"));
+    CHECK(lib.lib().list().size() == 1);
+}
+
+TEST_CASE("a name already in My amps asks whether to replace it or save as new or cancel", "[ui]") {
+    JuceInit init;
+    TempLibrary lib;
+    const sas::AmpRecipe theirs = twoStageUserRecipe("Twin Name");
+    REQUIRE(lib.lib().save(theirs, false) == sas::AmpLibrary::SaveResult::Saved);
+    BuilderRig rig;
+    const sas::AmpRecipe mine = twoStageUserRecipe("Twin Name");  // another id
+    REQUIRE(mine.id != theirs.id);
+    rig.show(1, mine);
+    auto& page = rig.se->builderPage();
+    page.setFullCheck(passes);
+
+    SECTION("Cancel") {
+        page.setNameClashAnswer(BuilderPage::NameClash::Cancel);
+        page.clickSave();
+        REQUIRE(waitForSave(page, 30));
+        CHECK(page.statusText() == tr("Not saved."));
+        const auto entries = lib.lib().list();
+        REQUIRE(entries.size() == 1);
+        CHECK(entries[0].id == theirs.id);
+        CHECK(rig.p.userRecipe(1)->id == mine.id);
+    }
+    SECTION("Save as new") {
+        page.setNameClashAnswer(BuilderPage::NameClash::SaveAsNew);
+        page.clickSave();
+        REQUIRE(waitForSave(page, 30));
+        CHECK(page.statusText() == tr("Saved to My amps"));
+        const auto entries = lib.lib().list();
+        REQUIRE(entries.size() == 2);
+        CHECK(entries[0].id == theirs.id);
+        CHECK(entries[0].name == "Twin Name");
+        CHECK(entries[1].name == "Twin Name (2)");
+        CHECK(entries[1].id != theirs.id);
+        CHECK(entries[1].id != mine.id);
+        // The project's copy is linked to the new amp: its id and name.
+        REQUIRE(rig.p.userRecipe(1).has_value());
+        CHECK(rig.p.userRecipe(1)->id == entries[1].id);
+        CHECK(rig.p.userRecipe(1)->name == "Twin Name (2)");
+        CHECK(page.updateEnabled());
+    }
+    SECTION("Replace") {
+        page.setNameClashAnswer(BuilderPage::NameClash::Replace);
+        page.clickSave();
+        REQUIRE(waitForSave(page, 30));
+        CHECK(page.statusText() == tr("Saved to My amps"));
+        const auto entries = lib.lib().list();
+        REQUIRE(entries.size() == 1);
+        CHECK(entries[0].id == mine.id);
+        CHECK(entries[0].name == "Twin Name");
+        CHECK(rig.p.userRecipe(1)->id == mine.id);
+    }
+}
+
+TEST_CASE("choosing a My amps entry that a slot already holds selects that slot", "[ui]") {
+    JuceInit init;
+    TempLibrary lib;
+    const sas::AmpRecipe r = twoStageUserRecipe("Held Amp");
+    REQUIRE(lib.lib().save(r, false) == sas::AmpLibrary::SaveResult::Saved);
+    BuilderRig rig;
+    sas::AmpRecipe mine = r;
+    mine.partFactors["G1_RK"] = 1.3;  // the project's copy, with an edit
+    rig.p.setUserRecipe(4, mine);
+    setParam(rig.p, ids::amp, 0.0f);  // a factory amp in lane A
+    rig.se->reloadLibrary();
+    REQUIRE(rig.se->libraryEntries().size() == 1);
+    CHECK(rig.se->libraryEntryEnabled(0));
+    rig.se->chooseLibraryAmp(0);
+    CHECK(rig.p.selectedAmpIndex() == rig.p.userSlotFirst() + 4);
+    CHECK(rig.p.userRecipe(4)->partFactors.count("G1_RK") == 1);  // the copy is kept, edits and all
+    for (int s = 0; s < SasProcessor::kUserSlots; ++s)
+        if (s != 4) CHECK_FALSE(rig.p.userRecipe(s).has_value());
+}
+
+TEST_CASE("My amps never overwrites a user amp: with every slot in use a library amp is refused", "[ui]") {
+    JuceInit init;
+    TempLibrary lib;
+    REQUIRE(lib.lib().save(twoStageUserRecipe("No Room"), false) == sas::AmpLibrary::SaveResult::Saved);
+    BuilderRig rig;
+    for (int s = 0; s < SasProcessor::kUserSlots; ++s) rig.p.setUserRecipe(s, twoStageUserRecipe("Mine " + std::to_string(s + 1)));
+    setParam(rig.p, ids::amp, float(rig.p.userSlotFirst() + 2));
+    rig.se->reloadLibrary();
+    REQUIRE(rig.se->libraryEntries().size() == 1);
+    CHECK_FALSE(rig.se->libraryEntryEnabled(0));
+    rig.se->chooseLibraryAmp(0);
+    for (int s = 0; s < SasProcessor::kUserSlots; ++s) CHECK(rig.p.userRecipe(s)->name == "Mine " + std::to_string(s + 1));
+    CHECK(rig.p.selectedAmpIndex() == rig.p.userSlotFirst() + 2);
+    CHECK(rig.se->libraryMessage() == tr("All user amp slots are in use."));
+}
+
+TEST_CASE("Update from library is disabled while My amps does not have the amp", "[ui]") {
+    JuceInit init;
+    TempLibrary lib;
+    const sas::AmpRecipe r = twoStageUserRecipe("Not Saved Yet");
+    BuilderRig rig;
+    rig.show(0, r);
+    auto& page = rig.se->builderPage();
+    rig.se->reloadLibrary();
+    CHECK_FALSE(page.updateEnabled());
+    CHECK(page.updateTooltip() == tr("This amp is not in My amps."));
+    page.setUpdateConfirmAnswer(true);
+    page.clickUpdate();
+    CHECK(sas::recipeToJson(*rig.p.userRecipe(0)) == sas::recipeToJson(r));
+    REQUIRE(lib.lib().save(r, false) == sas::AmpLibrary::SaveResult::Saved);
+    rig.se->reloadLibrary();
+    CHECK(page.updateEnabled());
+    // The file is deleted: the button goes off again and the project keeps its copy.
+    REQUIRE(lib.lib().list().size() == 1);
+    REQUIRE(juce::File(juce::String(lib.lib().list()[0].path.wstring().c_str())).deleteFile());
+    rig.se->reloadLibrary();
+    CHECK_FALSE(page.updateEnabled());
+    CHECK(sas::recipeToJson(*rig.p.userRecipe(0)) == sas::recipeToJson(r));
+}
+
+// ------------------------------------------------------------------ the generic face of a user amp, and its qualities
+
+namespace {
+
+// A one-stage version of the test recipe.
+sas::AmpRecipe oneStageUserRecipe(const std::string& name) {
+    sas::AmpRecipe r = twoStageUserRecipe(name);
+    r.blocks.erase(r.blocks.begin() + 2);  // G2
+    return r;
+}
+
+// Checks the generic face of the user amp the editor shows: one knob per `ui` entry, attached to its parameter, inside the face, apart from one
+// another, and every label wholly readable in its cell.
+void checkDrawnFace(SasProcessor& p, SasEditor& se, int amp) {
+    const sas::AmpDef& def = p.amps()[std::size_t(amp)];
+    AmpFace* face = se.ampFace();
+    REQUIRE(face != nullptr);
+    CHECK(face->isDrawn());
+    CHECK(face->isVisible());
+    CHECK(face->getWidth() > 300);
+    CHECK(face->nameText() == juce::String(def.name));
+    REQUIRE(face->knobCount() == int(def.ui.size()));
+    const auto inside = face->getLocalBounds();
+    CHECK(inside.contains(face->nameBounds()));
+    for (int i = 0; i < face->knobCount(); ++i) {
+        INFO("knob " << i << " (" << def.ui[std::size_t(i)].param << ")");
+        const auto k = face->knob(i).getBounds(), l = face->labelBounds(i);
+        CHECK(k.getWidth() >= 40);
+        CHECK(inside.contains(k));
+        CHECK(inside.contains(l));
+        CHECK_FALSE(k.intersects(l));
+        CHECK_FALSE(k.intersects(face->nameBounds()));
+        CHECK(face->labelTextWidth(i) <= float(l.getWidth()) + 0.5f);
+        CHECK(face->knobLabel(i).isNotEmpty());
+        for (int j = i + 1; j < face->knobCount(); ++j) {
+            CHECK_FALSE(k.intersects(face->knob(j).getBounds()));
+            CHECK_FALSE(l.intersects(face->labelBounds(j)));
+        }
+        // The knob moves the amp's parameter.
+        const auto* raw = p.apvts.getRawParameterValue(def.ui[std::size_t(i)].param);
+        face->knob(i).setValue(7.0, juce::sendNotificationSync);
+        CHECK(raw->load() == Catch::Approx(7.0f).margin(0.05f));
+        face->knob(i).setValue(3.0, juce::sendNotificationSync);
+        CHECK(raw->load() == Catch::Approx(3.0f).margin(0.05f));
+    }
+    // GAIN 1..5 say their number in every language.
+    if (def.ui.size() > 1 && def.ui[1].label == "GAIN 2") CHECK(face->knobLabel(1) == tr("GAIN") + " 2");
+}
+
+}  // namespace
+
+TEST_CASE("the editor builds and renders for a user amp", "[ui][slow]") {
+    JuceInit init;
+    const auto before = i18n::active();
+    const char* dir = std::getenv("SAS_SCREENSHOT_DIR");  // set it to also write the pictures
+    SasProcessor p;
+    p.prepareToPlay(48000.0, 512);
+    p.setUserRecipe(0, oneStageUserRecipe("One Stage"));
+    p.setUserRecipe(1, fiveStageUserRecipe());
+    sas::AmpRecipe pale = oneStageUserRecipe("Pale Panel");
+    pale.colour = "#f2efe6";  // a light colour: the name and the labels turn dark to stay readable
+    p.setUserRecipe(2, pale);
+    for (int s = 0; s < 3; ++s) REQUIRE(waitForUserAmp(p, s, 300) == SasProcessor::UserAmpStatus::State::Ready);
+    for (int s = 0; s < 3; ++s) {
+        const int amp = p.userSlotFirst() + s;
+        setParam(p, ids::amp, float(amp));
+        for (auto lang : {i18n::Language::English, i18n::Language::German, i18n::Language::Russian, i18n::Language::Japanese}) {
+            i18n::useForSession(lang);
+            std::unique_ptr<juce::AudioProcessorEditor> ed(p.createEditor());
+            auto* se = dynamic_cast<SasEditor*>(ed.get());
+            REQUIRE(se != nullptr);
+            for (int width : {1000, 1400}) {
+                ed->setSize(width, 560);
+                INFO("slot " << s << ", language " << int(lang) << ", width " << width);
+                checkDrawnFace(p, *se, amp);
+                const auto img = ed->createComponentSnapshot(ed->getLocalBounds(), true, 1.0f);
+                CHECK(img.isValid());
+                if (dir && width == 1000) {
+                    juce::File(dir).createDirectory();
+                    juce::FileOutputStream out(juce::File(dir).getChildFile("userface_" + juce::String(s) + "_" + juce::String(int(lang)) + ".png"));
+                    if (out.openedOk()) { out.setPosition(0); out.truncate(); juce::PNGImageFormat().writeImageToStream(img, out); }
+                }
+            }
+            if (s == 2) CHECK(se->ampFace()->inkColour().getPerceivedBrightness() < 0.4f);  // dark ink on the pale panel
+            if (s == 0) CHECK(se->ampFace()->inkColour().getPerceivedBrightness() > 0.6f);  // light ink on the dark blue one
+        }
+    }
+    i18n::useForSession(before);
+    // A factory amp keeps its artwork face, or its knobs.
+    setParam(p, ids::amp, 0.0f);
+    std::unique_ptr<juce::AudioProcessorEditor> ed(p.createEditor());
+    auto* se = dynamic_cast<SasEditor*>(ed.get());
+    ed->setSize(1000, 560);
+    CHECK((se->ampFace() == nullptr || !se->ampFace()->isDrawn()));
+}
+
+TEST_CASE("Lite and Eco play in Normal for a user amp and say so", "[ui]") {
+    JuceInit init;
+    using Q = sas::Quality;
+    // Normal, High and Efficient are played as chosen; Lite and Eco are played in Normal, for a user amp only.
+    for (Q q : {Q::Normal, Q::High, Q::Efficient}) CHECK(SasProcessor::playedQuality(q, true) == q);
+    CHECK(SasProcessor::playedQuality(Q::Lite, true) == Q::Normal);
+    CHECK(SasProcessor::playedQuality(Q::Eco, true) == Q::Normal);
+    for (Q q : {Q::Normal, Q::High, Q::Lite, Q::Eco, Q::Efficient}) CHECK(SasProcessor::playedQuality(q, false) == q);
+
+    SasProcessor p;
+    p.prepareToPlay(48000.0, 512);
+    p.setUserRecipe(0, twoStageUserRecipe("Quality test"));
+    REQUIRE(waitForUserAmp(p, 0, 120) == SasProcessor::UserAmpStatus::State::Ready);
+    const int amp = p.userSlotFirst();
+    std::unique_ptr<juce::AudioProcessorEditor> ed(p.createEditor());
+    auto* se = dynamic_cast<SasEditor*>(ed.get());
+    REQUIRE(se != nullptr);
+    ed->setSize(1000, 560);
+
+    // A factory amp in Lite plays Lite, and the editor says nothing.
+    setParam(p, ids::quality, float(int(Q::Lite)));
+    REQUIRE(playUntilRunning(p, 0));
+    run(p, 20);
+    CHECK(p.playedQuality(0) == Q::Lite);
+    se->updateQualityNote();
+    CHECK_FALSE(se->qualityNote().isVisible());
+
+    // The user amp in Lite and in Eco: played in Normal (its power tubes draw plate current, which the Lite modes do not compute), with a note.
+    setParam(p, ids::amp, float(amp));
+    REQUIRE(playUntilRunning(p, amp));
+    se->refreshUserAmp();  // (the editor's timer follows the amp parameter)
+    for (Q q : {Q::Lite, Q::Eco}) {
+        INFO("quality " << int(q));
+        setParam(p, ids::quality, float(int(q)));
+        CHECK(finiteAndAudible(run(p, 40)));
+        CHECK(p.playedQuality(0) == Q::Normal);
+        CHECK(p.idleMilliamps() > 1.0f);
+        CHECK(int(p.apvts.getRawParameterValue(ids::quality)->load() + 0.5f) == int(q));  // the choice itself is kept
+        se->updateQualityNote();
+        CHECK(se->qualityNote().isVisible());
+        CHECK(se->qualityNote().getText() == tr("Lite and Eco play user amps in Normal."));
+        CHECK(se->qualityNote().getWidth() > 0);
+        CHECK(se->getLocalBounds().contains(se->qualityNote().getBounds()));
+        if (const char* dir = std::getenv("SAS_SCREENSHOT_DIR"); dir && q == Q::Lite) {
+            juce::File(dir).createDirectory();
+            juce::FileOutputStream out(juce::File(dir).getChildFile("quality_note.png"));
+            if (out.openedOk()) { out.setPosition(0); out.truncate(); juce::PNGImageFormat().writeImageToStream(ed->createComponentSnapshot(ed->getLocalBounds(), true, 1.0f), out); }
+        }
+    }
+    // Back in Normal or Efficient: no note.
+    for (Q q : {Q::Normal, Q::Efficient}) {
+        setParam(p, ids::quality, float(int(q)));
+        run(p, 4);
+        CHECK(p.playedQuality(0) == q);
+        se->updateQualityNote();
+        CHECK_FALSE(se->qualityNote().isVisible());
+    }
+}
+
+TEST_CASE("the quality note of user amps has a translation in every language", "[i18n]") {
+    JuceInit init;
+    const auto before = i18n::active();
+    for (auto lang : {i18n::Language::Spanish, i18n::Language::Portuguese, i18n::Language::Italian, i18n::Language::Chinese, i18n::Language::French,
+                      i18n::Language::German, i18n::Language::Japanese, i18n::Language::Russian, i18n::Language::Korean}) {
+        i18n::useForSession(lang);
+        INFO("language " << int(lang));
+        CHECK(tr("Lite and Eco play user amps in Normal.") != "Lite and Eco play user amps in Normal.");
+        CHECK(tr("The output tubes are set by the power block.") != "The output tubes are set by the power block.");
+    }
+    i18n::useForSession(before);
+}
+
+TEST_CASE("the header shows a user amp's name readable whatever its colour", "[ui]") {
+    JuceInit init;
+    const char* dir = std::getenv("SAS_SCREENSHOT_DIR");  // set it to also write the pictures
+    SasProcessor p;
+    p.prepareToPlay(48000.0, 512);
+    const std::vector<std::string> colours{"#1a2a6c", "#f2efe6", "#c04020", "#0000ff"};  // dark blue, pale, a mid red, pure blue
+    for (std::size_t s = 0; s < colours.size(); ++s) {
+        sas::AmpRecipe r = oneStageUserRecipe("Colour " + std::to_string(s));
+        r.colour = colours[s];
+        p.setUserRecipe(int(s), r);
+    }
+    for (std::size_t s = 0; s < colours.size(); ++s) REQUIRE(waitForUserAmp(p, int(s), 120) == SasProcessor::UserAmpStatus::State::Ready);
+    for (std::size_t s = 0; s < colours.size(); ++s) {
+        INFO(colours[s]);
+        setParam(p, ids::amp, float(p.userSlotFirst() + int(s)));
+        std::unique_ptr<juce::AudioProcessorEditor> ed(p.createEditor());
+        auto* se = dynamic_cast<SasEditor*>(ed.get());
+        REQUIRE(se != nullptr);
+        ed->setSize(1000, 560);
+        CHECK(SasEditor::contrastRatio(se->titleColour(), se->headerBackground()) >= 4.5f);
+        // The face keeps the colour itself.
+        CHECK(se->ampFace()->panelColour() == juce::Colour::fromString("ff" + juce::String(colours[s]).substring(1)));
+        if (colours[s] == "#f2efe6") CHECK(se->titleColour() == juce::Colour(0xfff2efe6));  // already readable: unchanged
+        if (dir) {
+            juce::File(dir).createDirectory();
+            juce::FileOutputStream out(juce::File(dir).getChildFile("usertitle_" + juce::String(int(s)) + ".png"));
+            if (out.openedOk()) { out.setPosition(0); out.truncate(); juce::PNGImageFormat().writeImageToStream(ed->createComponentSnapshot(ed->getLocalBounds(), true, 1.0f), out); }
+        }
+    }
+    // A factory amp's theme is left alone.
+    setParam(p, ids::amp, 0.0f);
+    std::unique_ptr<juce::AudioProcessorEditor> ed(p.createEditor());
+    auto* se = dynamic_cast<SasEditor*>(ed.get());
+    CHECK(se->titleColour() == juce::Colour(0xff000000u | p.amps()[0].theme.accent));
+}
+
+TEST_CASE("a user amp's power tubes are its power block's: the box shows them and is off", "[ui]") {
+    JuceInit init;
+    SasProcessor p;
+    p.prepareToPlay(48000.0, 512);
+    sas::AmpRecipe r = oneStageUserRecipe("Six L Six");
+    r.blocks.back().variant = "6l6gcx4";
+    r.blocks.back().version = sas::embeddedBlocks().find("power", "6l6gcx4", 0)->version;
+    p.setUserRecipe(0, r);
+    REQUIRE(waitForUserAmp(p, 0, 120) == SasProcessor::UserAmpStatus::State::Ready);
+    setParam(p, ids::tube, 1.0f);  // EL34 picked on a factory amp: it does not apply to a user amp
+    setParam(p, ids::amp, float(p.userSlotFirst()));
+    std::unique_ptr<juce::AudioProcessorEditor> ed(p.createEditor());
+    auto* se = dynamic_cast<SasEditor*>(ed.get());
+    REQUIRE(se != nullptr);
+    ed->setSize(1000, 560);
+    auto& box = se->tubeBox();
+    CHECK(box.getNumItems() == 1);
+    CHECK(box.getText() == "6L6GC");
+    CHECK_FALSE(box.isEnabled());
+    CHECK(box.getTooltip() == tr("The output tubes are set by the power block."));
+    // A factory amp with several tubes offers them again.
+    int factory = -1;
+    for (int a = 0; a < p.userSlotFirst() && factory < 0; ++a)
+        if (p.amps()[std::size_t(a)].power.tubes.size() > 1) factory = a;
+    REQUIRE(factory >= 0);
+    setParam(p, ids::amp, float(factory));
+    se->refreshUserAmp();
+    CHECK(box.getNumItems() == int(p.amps()[std::size_t(factory)].power.tubes.size()));
+    CHECK(box.isEnabled());
+    CHECK(box.getTooltip().isEmpty());
+}
+
+namespace {
+void collectLabels(juce::Component& c, juce::StringArray& out) {
+    if (auto* l = dynamic_cast<juce::Label*>(&c)) out.add(l->getText());
+    for (auto* child : c.getChildren()) collectLabels(*child, out);
+}
+}  // namespace
+
+TEST_CASE("lane B shows a user amp's gain knobs translated, with their numbers", "[ui][i18n]") {
+    JuceInit init;
+    const auto before = i18n::active();
+    i18n::useForSession(i18n::Language::Spanish);
+    SasProcessor p;
+    p.prepareToPlay(48000.0, 512);
+    p.setUserRecipe(0, twoStageUserRecipe("Lane B"));
+    REQUIRE(waitForUserAmp(p, 0, 120) == SasProcessor::UserAmpStatus::State::Ready);
+    REQUIRE(addSecondAmp(p));
+    setParam(p, RackState::paramId(ids::amp, 1).toRawUTF8(), float(p.userSlotFirst()));
+    std::unique_ptr<juce::AudioProcessorEditor> ed(p.createEditor());
+    ed->setSize(1100, 900);
+    auto* page = findRackPage(*ed);
+    REQUIRE(page != nullptr);
+    page->rebuild();
+    auto* select = findById(*ed, "amp_b_select");
+    REQUIRE(select != nullptr);
+    juce::StringArray labels;
+    collectLabels(*select->getParentComponent(), labels);
+    INFO(labels.joinIntoString(" | "));
+    CHECK(labels.contains("GANANCIA 1"));
+    CHECK(labels.contains("GANANCIA 2"));
+    CHECK_FALSE(labels.contains("GAIN 2"));
+    i18n::useForSession(before);
+}
+
+// ------------------------------------------------------------------ final review fixes: presets, free slots, teardown
+
+namespace {
+
+juce::File tempPresetFile() {
+    return juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("sas_preset_" + juce::String(juce::Random::getSystemRandom().nextInt64()) + ".sasp");
+}
+
+// A project whose user slot `slot` cannot be read (a key its recipe needs is missing), every other slot empty.
+juce::MemoryBlock stateWithUnreadableSlot(int slot) {
+    SasProcessor p;
+    p.setUserRecipe(slot, twoStageUserRecipe("Unreadable"));
+    REQUIRE(waitForUserAmp(p, slot) == UserAmpStatus::State::Ready);
+    auto xml = xmlOf(stateOf(p));
+    REQUIRE(xml != nullptr);
+    auto* node = userSlotXml(*xml, slot);
+    REQUIRE(node != nullptr);
+    node->setAttribute("recipe", node->getStringAttribute("recipe").replace("\"format\"", "\"formaat\""));
+    juce::MemoryBlock state;
+    juce::AudioProcessor::copyXmlToBinary(*xml, state);
+    return state;
+}
+
+juce::String savedSlotText(SasProcessor& p, int slot) {
+    const auto xml = xmlOf(stateOf(p));
+    if (xml == nullptr) return {};
+    const auto* node = userSlotXml(*xml, slot);
+    return node != nullptr ? node->getStringAttribute("recipe") : juce::String();
+}
+
+}  // namespace
+
+TEST_CASE("loading a preset without user amps leaves every user slot as it is") {
+    JuceInit init;
+    const juce::File file = tempPresetFile();
+    {
+        SasProcessor old;  // a preset of a project with no user amps (or one saved before them): no USERAMPS node
+        setParam(old, ids::amp, 3.0f);
+        REQUIRE(old.savePreset(file));
+    }
+    SasProcessor p;
+    const sas::AmpRecipe a = twoStageUserRecipe("Kept A"), b = twoStageUserRecipe("Kept B");
+    p.setUserRecipe(0, a);
+    p.setUserRecipe(3, b);
+    REQUIRE(waitForUserAmp(p, 0) == UserAmpStatus::State::Ready);
+    REQUIRE(waitForUserAmp(p, 3) == UserAmpStatus::State::Ready);
+    REQUIRE(p.loadPreset(file));
+    file.deleteFile();
+    REQUIRE(p.userRecipe(0).has_value());
+    REQUIRE(p.userRecipe(3).has_value());
+    CHECK(p.userRecipe(0)->id == a.id);
+    CHECK(p.userRecipe(3)->id == b.id);
+    CHECK(p.userAmpStatus(0).state == UserAmpStatus::State::Ready);
+    CHECK(p.userAmpStatus(3).state == UserAmpStatus::State::Ready);
+    CHECK(p.amps()[std::size_t(p.userSlotFirst() + 3)].name == "Kept B");
+    CHECK(p.selectedAmpIndex() == 3);  // the rest of the preset is loaded
+    // A project restore (the host's setStateInformation) still empties the slots its state does not hold.
+    juce::MemoryBlock blank;
+    {
+        SasProcessor q;
+        q.getStateInformation(blank);
+    }
+    p.setStateInformation(blank.getData(), int(blank.getSize()));
+    CHECK_FALSE(p.userRecipe(0).has_value());
+    CHECK_FALSE(p.userRecipe(3).has_value());
+}
+
+TEST_CASE("a preset's user amp goes into a free slot, or the slot holding the same amp, and is selected there") {
+    JuceInit init;
+    const juce::File file = tempPresetFile();
+    const sas::AmpRecipe carried = twoStageUserRecipe("From the preset");
+    {
+        SasProcessor src;
+        src.setUserRecipe(0, carried);
+        REQUIRE(waitForUserAmp(src, 0) == UserAmpStatus::State::Ready);
+        setParam(src, ids::amp, float(src.userSlotFirst()));
+        REQUIRE(src.savePreset(file));
+    }
+    SECTION("slot 1 of the project holds another amp: the preset's lands in the first free slot") {
+        SasProcessor p;
+        const sas::AmpRecipe mine = twoStageUserRecipe("Mine"), other = twoStageUserRecipe("Other");
+        p.setUserRecipe(0, mine);
+        p.setUserRecipe(1, other);
+        REQUIRE(waitForUserAmp(p, 0) == UserAmpStatus::State::Ready);
+        REQUIRE(waitForUserAmp(p, 1) == UserAmpStatus::State::Ready);
+        setParam(p, ids::amp, 5.0f);
+        REQUIRE(p.loadPreset(file));
+        CHECK(p.userRecipe(0)->id == mine.id);
+        CHECK(p.userRecipe(1)->id == other.id);
+        REQUIRE(p.userRecipe(2).has_value());
+        CHECK(p.userRecipe(2)->id == carried.id);
+        CHECK(p.userAmpStatus(2).state == UserAmpStatus::State::Ready);  // its stored measurements: it plays at once
+        CHECK(p.selectedAmpIndex() == p.userSlotFirst() + 2);
+        CHECK(p.amps()[std::size_t(p.userSlotFirst() + 2)].name == "From the preset");
+    }
+    SECTION("a slot already holds the same amp: the preset's version goes there") {
+        SasProcessor p;
+        sas::AmpRecipe held = carried;
+        held.partFactors["G1_RK"] = 1.3;
+        p.setUserRecipe(5, held);
+        REQUIRE(waitForUserAmp(p, 5) == UserAmpStatus::State::Ready);
+        REQUIRE(p.loadPreset(file));
+        REQUIRE(p.userRecipe(5).has_value());
+        CHECK(sas::recipeToJson(*p.userRecipe(5)) == sas::recipeToJson(carried));
+        for (int s = 0; s < SasProcessor::kUserSlots; ++s)
+            if (s != 5) CHECK_FALSE(p.userRecipe(s).has_value());
+        CHECK(p.selectedAmpIndex() == p.userSlotFirst() + 5);
+    }
+    SECTION("every slot is in use: the preset's amp is not loaded, the player is told, and the amp selected before stays") {
+        SasProcessor p;
+        for (int s = 0; s < SasProcessor::kUserSlots; ++s) p.setUserRecipe(s, twoStageUserRecipe("Mine " + std::to_string(s + 1)));
+        for (int s = 0; s < SasProcessor::kUserSlots; ++s) REQUIRE(waitForUserAmp(p, s) == UserAmpStatus::State::Ready);
+        setParam(p, ids::amp, float(p.userSlotFirst() + 4));
+        SasProcessor::PresetUserAmps skipped;
+        REQUIRE(p.loadPreset(file, &skipped));
+        for (int s = 0; s < SasProcessor::kUserSlots; ++s) CHECK(p.userRecipe(s)->name == "Mine " + std::to_string(s + 1));
+        CHECK(skipped.noSlot == std::vector<std::string>{"From the preset"});
+        CHECK(p.selectedAmpIndex() == p.userSlotFirst() + 4);
+    }
+    file.deleteFile();
+}
+
+TEST_CASE("an unreadable user slot is not free: My amps, New amp and a component edit leave it alone", "[ui]") {
+    JuceInit init;
+    TempLibrary lib;
+    REQUIRE(lib.lib().save(twoStageUserRecipe("Library amp"), false) == sas::AmpLibrary::SaveResult::Saved);
+    const juce::MemoryBlock state = stateWithUnreadableSlot(0);
+    BuilderRig rig;
+    rig.p.setStateInformation(state.getData(), int(state.getSize()));
+    const juce::String kept = savedSlotText(rig.p, 0);
+    REQUIRE(kept.contains("formaat"));
+    REQUIRE(rig.p.userAmpStatus(0).state == UserAmpStatus::State::Failed);
+    setParam(rig.p, ids::amp, float(rig.p.userSlotFirst()));  // the unreadable slot is the one selected in lane A
+    // My amps: the library amp goes to the first slot that is really free.
+    rig.se->reloadLibrary();
+    REQUIRE(rig.se->libraryEntries().size() == 1);
+    rig.se->chooseLibraryAmp(0);
+    REQUIRE(rig.p.userRecipe(1).has_value());
+    CHECK(rig.p.userRecipe(1)->name == "Library amp");
+    CHECK_FALSE(rig.p.userRecipe(0).has_value());
+    CHECK(savedSlotText(rig.p, 0) == kept);
+    // New amp with the unreadable slot selected: the next free slot.
+    setParam(rig.p, ids::amp, float(rig.p.userSlotFirst()));
+    rig.se->selectPage(3);
+    auto& page = rig.se->builderPage();
+    page.setSlot(0);
+    page.refresh();
+    page.clickNewAmp();
+    REQUIRE(rig.p.userRecipe(2).has_value());
+    CHECK_FALSE(rig.p.userRecipe(0).has_value());
+    CHECK(savedSlotText(rig.p, 0) == kept);
+    // A component edit on the unreadable slot does not start a default amp over it.
+    rig.p.setPartFactors(rig.p.userSlotFirst(), {{"G1_RK", 1.3}});
+    CHECK_FALSE(rig.p.userRecipe(0).has_value());
+    CHECK(rig.p.userAmpStatus(0).state == UserAmpStatus::State::Failed);
+    CHECK(savedSlotText(rig.p, 0) == kept);
+}
+
+TEST_CASE("a preset's user amp never lands on a slot the project cannot read") {
+    JuceInit init;
+    const juce::File file = tempPresetFile();
+    const sas::AmpRecipe carried = twoStageUserRecipe("Carried");
+    {
+        SasProcessor src;
+        src.setUserRecipe(0, carried);
+        REQUIRE(waitForUserAmp(src, 0) == UserAmpStatus::State::Ready);
+        setParam(src, ids::amp, float(src.userSlotFirst()));
+        REQUIRE(src.savePreset(file));
+    }
+    const juce::MemoryBlock state = stateWithUnreadableSlot(0);
+    SasProcessor p;
+    p.setStateInformation(state.getData(), int(state.getSize()));
+    const juce::String kept = savedSlotText(p, 0);
+    REQUIRE(p.loadPreset(file));
+    file.deleteFile();
+    CHECK(savedSlotText(p, 0) == kept);
+    REQUIRE(p.userRecipe(1).has_value());
+    CHECK(p.userRecipe(1)->id == carried.id);
+    CHECK(p.selectedAmpIndex() == p.userSlotFirst() + 1);
+}
+
+TEST_CASE("the user amps stop a full check when they are destroyed") {
+    JuceInit init;
+    // Five gain stages take 13 to 16 s on the Full grid: neither the build thread nor the checking thread may hold up the teardown that long.
+    auto amps = std::make_unique<UserAmps>([] {});
+    amps->set(0, fiveStageUserRecipe(), sas::ValidationMode::Full);
+    amps->checkFullAsync(fiveStageUserRecipe(), [](UserAmpStatus) {});
+    juce::Thread::sleep(1500);  // both are well into their validation
+    const double t0 = juce::Time::getMillisecondCounterHiRes();
+    amps.reset();
+    const double ms = juce::Time::getMillisecondCounterHiRes() - t0;
+    INFO("teardown took " << ms << " ms");
+    CHECK(ms < 2000.0);
+}
+
+TEST_CASE("a full check that throws something other than a std::exception reports a failure") {
+    JuceInit init;
+    UserAmps amps([] {});
+    std::mutex m;
+    std::optional<UserAmpStatus> got;
+    amps.checkFullAsync(
+        twoStageUserRecipe("Thrower"),
+        [&](UserAmpStatus st) {
+            const std::lock_guard<std::mutex> lock(m);
+            got = std::move(st);
+        },
+        [](const sas::AmpRecipe&) -> UserAmpStatus { throw 42; });
+    for (int i = 0; i < 300; ++i) {
+        {
+            const std::lock_guard<std::mutex> lock(m);
+            if (got) break;
+        }
+        juce::Thread::sleep(10);
+    }
+    const std::lock_guard<std::mutex> lock(m);
+    REQUIRE(got.has_value());
+    CHECK(got->state == UserAmpStatus::State::Failed);
+    CHECK_FALSE(got->reasons.empty());
+}
+
+TEST_CASE("Remove from project empties the slot after the player confirms, and New amp can use it again", "[ui]") {
+    JuceInit init;
+    TempLibrary lib;
+    BuilderRig rig;
+    sas::AmpRecipe r = twoStageUserRecipe("Going");
+    r.partFactors["G1_RK"] = 1.3;
+    REQUIRE(lib.lib().save(r, false) == sas::AmpLibrary::SaveResult::Saved);
+    for (int s = 0; s < SasProcessor::kUserSlots; ++s) rig.p.setUserRecipe(s, s == 3 ? r : twoStageUserRecipe("Mine " + std::to_string(s + 1)));
+    REQUIRE(waitForUserAmp(rig.p, 3) == UserAmpStatus::State::Ready);
+    setParam(rig.p, ids::amp, float(rig.p.userSlotFirst() + 3));
+    rig.se->selectPage(3);
+    auto& page = rig.se->builderPage();
+    page.setSlot(3);
+    page.refresh();
+    REQUIRE(page.removeFromProjectVisible());
+    CHECK(page.removeFromProjectEnabled());
+    // "Cancel": nothing changes.
+    page.setRemoveConfirmAnswer(false);
+    page.clickRemoveFromProject();
+    REQUIRE(rig.p.userRecipe(3).has_value());
+    // "Remove": the slot is empty (recipe, edits and all), plays the empty slot's amp, and the library file is untouched.
+    page.setRemoveConfirmAnswer(true);
+    page.clickRemoveFromProject();
+    CHECK_FALSE(rig.p.userRecipe(3).has_value());
+    CHECK(rig.p.userAmpStatus(3).state == UserAmpStatus::State::Empty);
+    CHECK(rig.p.partFactors(rig.p.userSlotFirst() + 3).empty());
+    CHECK(rig.p.amps()[std::size_t(rig.p.userSlotFirst() + 3)].name == "User amp 4");
+    CHECK(lib.lib().load(r.id, nullptr).has_value());
+    for (int s = 0; s < SasProcessor::kUserSlots; ++s)
+        if (s != 3) CHECK(rig.p.userRecipe(s).has_value());
+    // The page offers New amp, which takes the freed slot (the only free one).
+    CHECK(page.newAmpVisible());
+    CHECK(page.newAmpEnabled());
+    CHECK_FALSE(page.removeFromProjectVisible());
+    page.clickNewAmp();
+    REQUIRE(rig.p.userRecipe(3).has_value());
+    CHECK(rig.p.userRecipe(3)->id != r.id);
+}
+
+TEST_CASE("Remove from project frees a slot the project could not read", "[ui]") {
+    JuceInit init;
+    const juce::MemoryBlock state = stateWithUnreadableSlot(2);
+    BuilderRig rig;
+    rig.p.setStateInformation(state.getData(), int(state.getSize()));
+    REQUIRE(rig.p.userSlotUnreadable(2));
+    CHECK_FALSE(rig.p.userSlotFree(2));
+    rig.se->selectPage(3);
+    auto& page = rig.se->builderPage();
+    page.setSlot(2);
+    page.refresh();
+    REQUIRE(page.removeFromProjectVisible());
+    page.setRemoveConfirmAnswer(true);
+    page.clickRemoveFromProject();
+    CHECK(rig.p.userSlotFree(2));
+    CHECK(savedSlotText(rig.p, 2).isEmpty());
+}
+
+TEST_CASE("the keyboard moving over My amps loads nothing; a click or Enter loads the amp", "[ui]") {
+    JuceInit init;
+    TempLibrary lib;
+    const sas::AmpRecipe a = twoStageUserRecipe("Lib A"), b = twoStageUserRecipe("Lib B");
+    REQUIRE(lib.lib().save(a, false) == sas::AmpLibrary::SaveResult::Saved);
+    REQUIRE(lib.lib().save(b, false) == sas::AmpLibrary::SaveResult::Saved);
+    BuilderRig rig;
+    setParam(rig.p, ids::amp, 0.0f);
+    rig.se->reloadLibrary();
+    REQUIRE(rig.se->libraryEntries().size() == 2);
+    const int rowA = rig.se->libraryRow(0), rowB = rig.se->libraryRow(1);
+    REQUIRE(rowA >= 0);
+    REQUIRE(rowB >= 0);
+    // Arrowing through both rows: no slot is filled and the amp in use stays.
+    rig.se->selectAmpListRow(rowA);
+    rig.se->selectAmpListRow(rowB);
+    for (int s = 0; s < SasProcessor::kUserSlots; ++s) CHECK_FALSE(rig.p.userRecipe(s).has_value());
+    CHECK(rig.p.selectedAmpIndex() == 0);
+    // Enter on the selected row loads it.
+    rig.se->pressEnterOnAmpList();
+    REQUIRE(rig.p.userRecipe(0).has_value());
+    CHECK(rig.p.userRecipe(0)->id == rig.se->libraryEntries()[1].id);
+    CHECK(rig.p.selectedAmpIndex() == rig.p.userSlotFirst());
+    // A click on the other row loads that one into the next free slot.
+    rig.se->clickAmpListRow(rig.se->libraryRow(0));
+    REQUIRE(rig.p.userRecipe(1).has_value());
+    CHECK(rig.p.userRecipe(1)->id == rig.se->libraryEntries()[0].id);
+    CHECK_FALSE(rig.p.userRecipe(2).has_value());
+}
+
+TEST_CASE("a factory amp added after 0.9.0 goes after the user slots, which keep their indexes") {
+    const auto today = sas::embeddedAmpIds(true);
+    const auto layout = SasProcessor::ampLayout(today);
+    REQUIRE(layout.size() == today.size() + std::size_t(SasProcessor::kUserSlots));
+    for (int s = 0; s < SasProcessor::kUserSlots; ++s) CHECK(layout[std::size_t(SasProcessor::kUserSlotFirst + s)].empty());
+    CHECK(SasProcessor::kUserSlotFirst == 33);
+    // A new amp, whatever its `order` puts it among the others (here before the NAM loader, and last).
+    for (const std::size_t at : {std::size_t(32), today.size()}) {
+        INFO("the new amp at position " << at << " of the factory list");
+        auto later = today;
+        later.insert(later.begin() + std::ptrdiff_t(at), "new_amp_2027");
+        const auto next = SasProcessor::ampLayout(later);
+        REQUIRE(next.size() == layout.size() + 1);
+        for (std::size_t i = 0; i < layout.size(); ++i) CHECK(next[i] == layout[i]);  // nothing moves
+        CHECK(next.back() == "new_amp_2027");
+        for (int s = 0; s < SasProcessor::kUserSlots; ++s) {
+            CHECK(next[std::size_t(SasProcessor::kUserSlotFirst + s)].empty());
+            CHECK(SasProcessor::isUserAmp(SasProcessor::kUserSlotFirst + s));
+        }
+        CHECK_FALSE(SasProcessor::isUserAmp(int(next.size()) - 1));
+    }
+    // An amp of 0.9.0 cannot go missing: its index would name another amp.
+    auto missing = today;
+    missing.erase(missing.begin() + 5);
+    CHECK_THROWS(SasProcessor::ampLayout(missing));
+}
+
+TEST_CASE("lane B shows the knobs of a new build of the user amp it plays", "[ui]") {
+    JuceInit init;
+    SasProcessor p;
+    p.prepareToPlay(48000.0, 512);
+    p.setUserRecipe(0, twoStageUserRecipe("Lane B grows"));
+    REQUIRE(waitForUserAmp(p, 0, 120) == UserAmpStatus::State::Ready);
+    REQUIRE(addSecondAmp(p));
+    setParam(p, RackState::paramId(ids::amp, 1).toRawUTF8(), float(p.userSlotFirst()));
+    std::unique_ptr<juce::AudioProcessorEditor> ed(p.createEditor());
+    ed->setSize(1100, 900);
+    auto* page = findRackPage(*ed);
+    REQUIRE(page != nullptr);
+    page->rebuild();
+    auto* select = findById(*ed, "amp_b_select");
+    REQUIRE(select != nullptr);
+    auto* panel = dynamic_cast<AmpPanelB*>(select->getParentComponent());
+    REQUIRE(panel != nullptr);
+    panel->tick();
+    const int before = panel->knobCount();
+    // A third gain stage: one more knob on lane B once the build is in.
+    sas::AmpRecipe three = *p.userRecipe(0);
+    three.blocks.insert(three.blocks.begin() + 3, {"G3", "gain", "normal", sas::embeddedBlocks().find("gain", "normal", 0)->version});
+    three.nextInstance = 4;
+    p.setUserRecipe(0, three);
+    REQUIRE(waitForUserAmp(p, 0, 120) == UserAmpStatus::State::Ready);
+    panel->tick();
+    CHECK(panel->knobCount() == before + 1);
+}
+
+TEST_CASE("a user slot whose stored measurements are not numbers is validated again instead of played") {
+    JuceInit init;
+    SasProcessor p;
+    p.setUserRecipe(1, twoStageUserRecipe("Measured"));
+    REQUIRE(waitForUserAmp(p, 1) == UserAmpStatus::State::Ready);
+    for (const auto& [key, value] : std::vector<std::pair<juce::String, juce::String>>{{"outputDb", "inf"}, {"outputDb", "nan"}, {"fullScales", "36.1 -2"}, {"fullScales", "0 10"}}) {
+        INFO(key << " = " << value);
+        auto xml = xmlOf(stateOf(p));
+        REQUIRE(xml != nullptr);
+        auto* node = userSlotXml(*xml, 1);
+        REQUIRE(node != nullptr);
+        node->setAttribute(key, value);
+        juce::MemoryBlock state;
+        juce::AudioProcessor::copyXmlToBinary(*xml, state);
+        SasProcessor q;
+        q.setStateInformation(state.getData(), int(state.getSize()));
+        CHECK(q.userAmpStatus(1).state == UserAmpStatus::State::Building);  // not played with those numbers: validated again
+        REQUIRE(q.userRecipe(1).has_value());
+        CHECK(q.userRecipe(1)->name == "Measured");
+        REQUIRE(waitForUserAmp(q, 1) == UserAmpStatus::State::Ready);
+        const auto& def = q.amps()[std::size_t(q.userSlotFirst() + 1)];
+        CHECK(std::isfinite(def.outputDb));
+        for (const auto& probe : def.probes) CHECK((std::isfinite(probe.fullScale) && probe.fullScale > 0.0));
+    }
+}
+
+TEST_CASE("the new texts of the Builder page and the preset notes have a translation in every language", "[i18n]") {
+    JuceInit init;
+    const auto before = i18n::active();
+    const juce::StringArray keys{"Remove from project", "Empties this user slot: the amp and its changes leave the project. My amps is not changed.",
+                                 "Remove this amp from the project? Its changes here are lost; My amps is not changed.", "Remove",
+                                 "Not loaded from the preset (every user amp slot is in use):", "Could not read from the preset:"};
+    const auto builder = BuilderPage::strings();
+    for (const auto& k : keys) CHECK(builder.contains(k));
+    for (auto lang : {i18n::Language::Spanish, i18n::Language::Portuguese, i18n::Language::Italian, i18n::Language::Chinese, i18n::Language::French,
+                      i18n::Language::German, i18n::Language::Japanese, i18n::Language::Russian, i18n::Language::Korean}) {
+        i18n::useForSession(lang);
+        for (const auto& k : keys) {
+            INFO("language " << int(lang) << ": " << k);
+            CHECK(tr(k) != k);
+        }
+    }
+    i18n::useForSession(before);
+}
+
+TEST_CASE("the gain knob toggle of the Builder page has a translation in every language", "[i18n]") {
+    JuceInit init;
+    const auto before = i18n::active();
+    const juce::StringArray keys{"Gain knob", "Knob", "Fixed", "The stage's gain is a knob of the amp.",
+                                 "The stage's gain is fixed: two resistors where the knob's default is (one knob less)."};
+    const auto builder = BuilderPage::strings();
+    for (const auto& k : keys) CHECK(builder.contains(k));
+    for (auto lang : {i18n::Language::Spanish, i18n::Language::Portuguese, i18n::Language::Italian, i18n::Language::Chinese, i18n::Language::French,
+                      i18n::Language::German, i18n::Language::Japanese, i18n::Language::Russian, i18n::Language::Korean}) {
+        i18n::useForSession(lang);
+        for (const auto& k : keys) {
+            INFO("language " << int(lang) << ": " << k);
+            CHECK(tr(k) != k);
+        }
+    }
+    i18n::useForSession(before);
 }

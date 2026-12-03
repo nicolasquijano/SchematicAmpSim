@@ -1,0 +1,39 @@
+* The JCM800 2203 power amp with one EL34 per side (the 2204's 50 W layout): fixed bias, stoppers 5.6k, screens 1k, the 2203's bias
+* network and HT supply (VBIAS -97.9 V instead of -93.6: with half the draw the HT sags less, and this keeps each EL34 at the 4 x EL34
+* block's 41.5 mA idle, fitted with sas_bias_cal --block-stock), and an output transformer with the same load per tube (3.8k plate to plate, 7 H per half, 80 ohm per half)
+* and a 16/8/4 ohm secondary. in is the first phase from the phase inverter, db the second; a the HT, bk the 4 ohm (feedback) tap.
+*@power {"ht_source":"VHT","ht_node":"a","load_resistor":"$RLOAD","transformer_parasitics":{"primary_pf":150,"core_loss_ohms":80000},"bias":{"source":"VBIAS","idle_resistors":["$DCR_PT","$DCR_PB"],"tubes_per_half":1},"tubes":[{"name":"EL34","model":"EL34","pmax_w":25.0,"bias_scale":1.0},{"name":"6L6GC","model":"6L6GCDS","pmax_w":30.0,"bias_scale":1.1636},{"name":"6550","model":"6550DS","pmax_w":35.0,"bias_scale":1.4117}],"supply":{"mains_hz":50,"vac_peak":538,"rect_source_ohms":42,"ht_dc_source":490,"rect_drop":1.4,"reservoir_farads":100e-6,"tie_ohms":1.0,"settle_seconds":0.15}}
+S VHT a 1 490
+S VBIAS $nb 54k -97.9
+R $R24 in $bias 220k
+R $R25 $bias db 220k
+C $C19 $bias 0 10u
+R $R27 $bias $nb 15k
+R $R26 $bias $rv 47k
+R $RV1 $rv 0 11k
+C $C20 $nb 0 10u
+R $R31 in $g4 5.6k
+R $R32 db $g5 5.6k
+P $V4 $g4 $pt $s4 0 EL34 1
+P $V5 $g5 $pbm $s5 0 EL34 1
+R $R35 $sb $s4 1k
+R $R36 $sb $s5 1k
+R $DCR_PT $pt $npt 80
+R $DCR_PB $pbm $npb 80
+.param n16 = 2*1/sqrt(3800/16)
+.xfmr $OT L=7 SAT=4.7
+  W $npt a 1 pri
+  W a $npb 1 pri
+  W t16 $t8 0.2929*n16 sec
+  W $t8 bk 0.2071*n16 sec
+  W bk 0 0.5*n16 sec
+  K pri pri 0.9998
+  K pri sec 0.9993
+  K sec sec 0.9998
+.end
+R $RLOAD t16 0 16
+R $T3 a $sb 100
+C $C22 $sb 0 100u
+R $R29 $sb x 10k
+C $C21X x 0 50u
+R $RPREAMP x 0 56k

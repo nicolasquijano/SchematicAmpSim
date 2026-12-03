@@ -130,7 +130,17 @@ de los proyectos guardados puede cambiar entre versiones 0.x. Las versiones y lo
   | Lite | Preamp completo, etapa de potencia de comportamiento ajustada contra el circuito completo |
   | Eco | Lite más curvas de tubo tabuladas y un solver más liviano |
   | Efficient | Circuito completo con el preamp a 2x y la potencia a la frecuencia del host: más liviano que Normal, de tono parecido |
+
+  Los amplis de usuario (constructor) tocan Lite y Eco en Normal.
 - **Página Circuit:** el esquemático del ampli con medidores de nivel en cada etapa. Al pasar el mouse por un componente, un consejo explica qué hace en el sonido; se puede cambiar una resistencia o un capacitor con la rueda, cambiar los tubos del preamp y del inversor de fase (12AX7 / 12AT7 / 12AY7) y guardar los cambios como presets propios del ampli. El control **SAG** (junto a BIAS) fija qué tan blanda es la fuente.
+- **Constructor de amplis** (página Builder): armá tu propio ampli con bloques y tocalo. Cada tarjeta tiene sus variantes (entrada, de 1 a 5 etapas de ganancia,
+  un seguidor catódico, stack Marshall, Fender, Vox, Hiwatt o Baxandall, master, inversor de fase, dos o cuatro tubos de potencia); cada armado y cada cambio
+  en la página Circuit se verifica en segundo plano (convergencia, sin oscilación, una entrada caliente; cada cambio con una verificación rápida, la entrada
+  caliente en algunas posiciones de los potes de ganancia) y se iguala en nivel con los amplis de fábrica, y un
+  cambio rechazado nunca llega al sonido. El resultado suena en uno de ocho lugares (**User amp 1** a **8**) con su nombre, su color y un frente genérico, se
+  guarda dentro del proyecto, y **Guardar en Mis amps** lo deja en `Documentos\Schematic Amp Sim\Amps` para cualquier proyecto, después de la
+  verificación completa sobre todas las combinaciones de los potes de ganancia (unos 15 s con cinco etapas): un ampli que no la pasa no se puede guardar.
+  Límites: un solo canal, Lite y Eco lo tocan en Normal.
 - **Condición del ampli** (página Effects): tipo de tubo de salida (EL34 / 6L6GC / 6550 en los amplis con bias fijo, re-polarizado a la misma fracción de su disipación), un
   control de bias con la corriente de placa en mA leída del circuito, ruido y zumbido, desgaste (pérdida de emisión de los tubos y de capacidad de los electrolíticos) y un número
   de **unidad** que sortea tolerancias de componentes (repetible: la misma unidad suena siempre igual). Tubos, desgaste y unidad reconstruyen los circuitos, así que actúan en los modos

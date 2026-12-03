@@ -1,0 +1,15 @@
+* The Vox AC30 Top Boost treble / bass network (Brilliant channel, after the V7b cathode follower): R35 100k and C6 47p from the
+* input, C4 / C5 22n, R7 10k to ground; treble 1M log (its wiper is the output), bass 1M log (its wiper on R7). The AC30's values,
+* tapers and pot wiring. It has no middle control. Departure: the AC30's 220k mixing resistor R5 after the treble wiper is left out
+* (it only mixes in the Normal channel).
+*@knob {"role":"treble","default":0.6,"pot":{"type":"wiper","top":"$VRTT","bottom":"$VRTB","total":1e6,"taper":"log"}}
+*@knob {"role":"bass","default":0.5,"pot":{"type":"wiper","top":"$VRKB","bottom":"$VRKT","total":1e6,"taper":"log"}}
+R $R35 in $a 100k
+C $C6 in $r 47p
+C $C4 $a $b 22n
+C $C5 $a $c 22n
+R $R7 $c 0 10k
+R $VRKT $b $c 1
+R $VRKB $c 0 1
+R $VRTT $r out 1
+R $VRTB out $b 1

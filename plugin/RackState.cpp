@@ -75,7 +75,8 @@ const std::vector<const char*>& paramIds(ModuleType type) {
     static const std::vector<const char*> amp{ids::amp, ids::volume, ids::volume2, ids::bass, ids::middle, ids::treble, ids::presence, ids::master, ids::power, ids::resonance,
                                               ids::vibSpeed, ids::vibIntensity, ids::vibOn, ids::aeq[0], ids::aeq[1], ids::aeq[2], ids::aeq[3], ids::aeq[4], ids::input, ids::quality, ids::jack, ids::sel[0], ids::sel[1], ids::sel[2], ids::sel[3], ids::sel[4], ids::sel[5],
                                               ids::pickup, ids::cable, ids::tube, ids::wear, ids::unit, ids::noise, ids::bias, ids::sag, ids::speaker, ids::speakerIntense, ids::ampOn,
-                                              ids::namBassHz, ids::namMidHz, ids::namMidQ, ids::namTrebleHz, ids::namPost};
+                                              ids::namBassHz, ids::namMidHz, ids::namMidQ, ids::namTrebleHz, ids::namPost,
+                                              ids::cleanGain, ids::gain4, ids::gain5};  // the gain pots 3 to 5 of a built amp (every instance has them)
     static const std::vector<const char*> mixer{ids::mixLevelA, ids::mixLevelB, ids::mixPanA, ids::mixPanB, ids::mixInvertB};
     static const std::vector<const char*> gate{ids::gateOn, ids::gateThreshold, ids::gateRelease};
     static const std::vector<const char*> comp{ids::compOn, ids::compSustain, ids::compBlend, ids::compTone, ids::compLevel, ids::compFast, ids::compModel};

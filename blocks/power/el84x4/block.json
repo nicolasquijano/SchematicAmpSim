@@ -1,0 +1,9 @@
+{
+  "label": "4 x EL84",
+  "version": 1,
+  "in": "in",
+  "out": "t16",
+  "knobs": [],
+  "supply_ma": 0,
+  "input_load": ""
+}

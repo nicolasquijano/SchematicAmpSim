@@ -1,0 +1,9 @@
+{
+  "label": "Cold gain stage",
+  "version": 1,
+  "in": "in",
+  "out": "out",
+  "knobs": ["gain"],
+  "supply_ma": 1.2,
+  "input_load": "load.net"
+}

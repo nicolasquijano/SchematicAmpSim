@@ -8,10 +8,12 @@
 #include <atomic>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
 #include "RackState.h"
+#include "UserAmps.h"
 #include "sas/amp_def.h"
 #include "sas/chain.h"
 #include "sas/boost.h"
@@ -42,6 +44,10 @@ inline constexpr const char* amp = "amp";
 // Knob slots: each amp's amp.json "ui" block says which slot drives which of its knobs.
 inline constexpr const char* volume = "volume";
 inline constexpr const char* volume2 = "volume2";
+// The gain pots 4 and 5 of a built amp with that many gain stages (1 to 3 play on volume, volume2 and clean_gain); declared at the end of
+// the layout, after every older parameter.
+inline constexpr const char* gain4 = "gain4";
+inline constexpr const char* gain5 = "gain5";
 inline constexpr const char* bass = "bass";
 inline constexpr const char* middle = "middle";
 inline constexpr const char* treble = "treble";
@@ -385,7 +391,15 @@ public:
     // Presets: the whole state (amp, knobs, effects, EQ, pitch, impulse responses) as a text file, so a standalone session can keep its settings.
     static juce::File presetFolder();
     bool savePreset(const juce::File& file);
-    bool loadPreset(const juce::File& file);
+    // A preset is loaded like a project (setStateInformation) but for the user slots: it never empties a slot it does not carry, and each user
+    // amp it carries goes where My amps would put it: the slot that holds the same amp (same id), else the first free slot. The "amp" of each
+    // lane that named a carried slot is moved to where it landed. With no slot for it (every slot in use), or when it cannot be read, it is
+    // not loaded: `skipped` gets its name (noSlot) or why (unreadable), and a lane that named it keeps the amp it had before.
+    struct PresetUserAmps {
+        std::vector<std::string> noSlot;      // the names of the preset's user amps that found no free slot
+        std::vector<std::string> unreadable;  // why each user amp of the preset that could not be read was not loaded
+    };
+    bool loadPreset(const juce::File& file, PresetUserAmps* skipped = nullptr);
     // One of the factory presets of the equaliser (EqPresets.h; 0 = flat): sets only the EQ parameters and switches the EQ on.
     void applyEqPreset(int index, int instance = 0);
     const sas::SpectrumFeed& spectrumFeed() const { return spectrumFeed_; }
@@ -439,8 +453,48 @@ public:
     MultiAlignInfo multiAlignInfo(int slot) const;
     float multiWeightShown(int slot) const { return slot >= 0 && slot < kMultiSlots ? multiShown_[slot].load() : 0.0f; }
 
-    // Amps available in this build (sorted by id) and the one the "amp" parameter selects.
+    // Amps available in this build (see ampLayout: the 0.9.0 factory amps, the user slots, then the factory amps added later) and the one
+    // the "amp" parameter selects. Message thread: a user slot's entry is only replaced there (see userPlay_).
     const std::vector<sas::AmpDef>& amps() const { return defs_; }
+    // The user slots ("User amp 1" .. "User amp 8" in the "amp" choice list): each holds a recipe of the amp builder (project state).
+    // setUserRecipe builds and validates it on a background thread; the slot plays the last version that passed (an empty slot, or one whose
+    // first recipe failed, plays UserAmps::emptySlotDef). Message-thread calls.
+    static constexpr int kUserSlots = UserAmps::kSlots;
+    // Where the slots sit in the amp list, for good: right after the 33 factory amps of the 0.9.0 release. Projects and automation name an
+    // amp by its index, so the slots never move; a factory amp added later goes AFTER them (docs/RELEASING.md, "The amp list").
+    static constexpr int kUserSlotFirst = 33;
+    // The amp list made from the factory amps (`factoryIds`: every one, in its `order`, as sas::embeddedAmpIds(true) gives them): the ids
+    // in amps() order, "" for each user slot. First the amps of the 0.9.0 release (in the order of `factoryIds`), then the kUserSlots
+    // slots, then every other factory amp. Throws when an amp of the 0.9.0 release is missing (its index would name another amp).
+    static std::vector<std::string> ampLayout(const std::vector<std::string>& factoryIds);
+    int userSlotFirst() const { return kUserSlotFirst; }  // index of "User amp 1" in amps()
+    static bool isUserAmp(int amp) { return amp >= kUserSlotFirst && amp < kUserSlotFirst + kUserSlots; }
+    // A slot that holds nothing: no recipe, and not one the project could not read (that one keeps its saved text: it is not free).
+    bool userSlotFree(int slot) const { return !userAmps_->recipe(slot) && userAmps_->unreadableText(slot).empty(); }
+    bool userSlotUnreadable(int slot) const { return !userAmps_->unreadableText(slot).empty(); }
+    // "Remove from project" (the Builder page): the slot is emptied, its recipe and its edits with it (a library file is not touched).
+    void removeUserAmp(int slot) { clearUserSlot(slot); }
+    // `mode`: Reduced for the edits of the amp being worked on; Full for an amp about to be saved (see sas::ValidationMode).
+    void setUserRecipe(int slot, const sas::AmpRecipe& r, sas::ValidationMode mode = sas::ValidationMode::Reduced);
+    // Validates the slot's newest recipe (with its edits) on the Full grid, here and now (13 to 16 s for five gain pots: call it off the
+    // message thread, or behind a progress note): Ready when it passes, Failed with the reasons when not, Empty when the slot holds no
+    // recipe. It changes nothing: the slot keeps playing what it plays and keeps its status. Any thread.
+    ::UserAmpStatus validateUserAmpFull(int slot) const { return userAmps_->validateFull(slot); }
+    // The same check for a given recipe on the user amps' checking thread; `done` is called there (see UserAmps::checkFullAsync).
+    void checkUserRecipeFull(const sas::AmpRecipe& r, std::function<void(::UserAmpStatus)> done, UserAmps::FullCheck check = {}) {
+        userAmps_->checkFullAsync(r, std::move(done), std::move(check));
+    }
+    std::optional<sas::AmpRecipe> userRecipe(int slot) const { return userAmps_->recipe(slot); }
+    using UserAmpStatus = ::UserAmpStatus;
+    UserAmpStatus userAmpStatus(int slot) const { return userAmps_->status(slot); }
+    // The Circuit page's drawings of the amp the slot plays.
+    sas::AmpDrawings userAmpDrawings(int slot) const { return userAmps_->drawings(slot); }
+    // Counts the amps put into the slot's entry of amps() (message thread): the editor shows the slot's amp again when it changes.
+    unsigned userAmpRevision(int slot) const { return slot >= 0 && slot < kUserSlots ? userRevision_[std::size_t(slot)] : 0u; }
+    // Puts the amps whose build finished into their slots (status Ready or Failed), and brings amps() up to date with what the slots play. The
+    // async update does it as soon as a build finishes; a test, which has no message loop, calls it itself. Opening a project does not need
+    // it: setStateInformation installs each slot's last passing amp before it returns.
+    void takeFinishedUserAmps();
     int selectedAmpIndex(int instance = 0) const;
     // The amp whose circuits are processing audio right now (differs from the selection while a
     // new amp is being built).
@@ -470,15 +524,28 @@ public:
     const sas::TunerFeed& tunerFeed() const { return tuner_; }
     // Average plate current of one output tube in mA (0 in the Lite / Eco modes).
     float idleMilliamps() const { return idleMa_.load(); }
+    // The quality an amp is played in: the chosen one, but a user amp (the Amp Builder's) plays Lite and Eco in Normal (its Lite constants
+    // are not fitted to it). The quality parameter keeps the choice.
+    static sas::Quality playedQuality(sas::Quality chosen, bool userAmp) {
+        return userAmp && (chosen == sas::Quality::Lite || chosen == sas::Quality::Eco) ? sas::Quality::Normal : chosen;
+    }
+    // The quality amp `instance` (0: lane A, 1: lane B) was last played in (for the tests).
+    sas::Quality playedQuality(int instance) const { return static_cast<sas::Quality>(playedQuality_[instance & 1].load()); }
     // The physical condition (tube, wear, unit) the "tube", "wear" and "unit" parameters ask for.
     sas::Condition wantedCondition(int instance = 0, bool withParts = true) const;
     // The user's edits of the components of an amp's preamp (the circuit page): a factor on the value of a resistor or capacitor by its name in the
     // netlist (1 = as drawn). An edit builds the amp's circuits again off the audio thread, as another amp or a tube does. Message thread.
+    // A user amp's edits live in its slot's recipe (AmpRecipe::partFactors, saved with it in the project): these read and write the NEWEST
+    // recipe, and every change sets it again (setUserRecipe, Reduced validation; status Building). The slot plays the edits of its last
+    // recipe that passed (playedPartFactors) until the new one passes; an edit that fails leaves the status Failed and the old amp playing.
     double partFactor(int amp, const std::string& name) const;
     void setPartFactor(int amp, const std::string& name, double factor);  // 1 removes the edit
     void clearPartFactors(int amp);
     int partEditCount(int amp) const;
     std::map<std::string, double> partFactors(int amp) const;
+    // The edits the amp's circuits are built with: a factory amp's are its edits; a user amp's, those of its last recipe that passed.
+    std::map<std::string, double> playedPartFactors(int amp) const;
+    double playedPartFactor(int amp, const std::string& name) const;
 
     // The rack: the order of the modules (docs/MODULAR_RACK.md). A new instance starts with the amp and the cabinet.
     const sas::RackOrder& rackOrder() const { return rackOrder_; }
@@ -516,6 +583,7 @@ private:
     class ChainBuilder;
 
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout(const std::vector<sas::AmpDef>& defs);
+    static std::vector<sas::AmpDef> laidOutAmps();  // the amp list of ampLayout: the factory amps loaded, each user slot empty
     bool loadImpulseResponseFromMemory(const void* data, std::size_t size, const juce::String& name, int slot, int cabinet);
     bool loadNamFromMemory(const void* data, std::size_t size, const juce::String& name);
     bool loadNamCabFromMemory(const void* data, std::size_t size, const juce::String& name);
@@ -554,7 +622,43 @@ private:
     void restoreParts(const juce::ValueTree& tree);
 
 
+    // The amp list (ampLayout): what amps() shows (the editor reads it on the message thread without a lock).
     std::vector<sas::AmpDef> defs_;
+    // A user slot's amp has two copies. userPlay_ (with the slot's ampParams_) is what is PLAYED: it is replaced under defsLock_ from any thread
+    // (the message thread, or a host's thread in setStateInformation), the chain builder copies a def under it (ampDef) and the audio thread
+    // only tries it (readSettings keeps the last settings for a block when it is taken). defs_[slot] is the editor's copy: only the message
+    // thread writes it (syncUserAmpsForEditor), from userPlay_, right away when the install ran there, else on the next async update.
+    std::array<sas::AmpDef, UserAmps::kSlots> userPlay_;
+    std::atomic<unsigned> editorStale_{0};  // a bit per slot whose defs_ copy is behind userPlay_
+    std::array<unsigned, UserAmps::kSlots> userRevision_{};  // bumped (message thread) each time a slot's defs_ copy is replaced
+    void syncUserAmpsForEditor();
+    mutable juce::CriticalSection defsLock_;
+    sas::AmpDef ampDef(int amp) const;  // a copy of what plays, under defsLock_ (any thread but the audio thread)
+    std::unique_ptr<UserAmps> userAmps_;
+    // Installs the slot's amp (any thread but the audio thread). With `generation`, only while the slot is still at it (a finished build that
+    // a restore has overtaken is dropped); false when dropped.
+    bool installUserAmp(int slot, sas::AmpDef def, const std::map<std::string, double>& partFactors, std::optional<std::uint64_t> generation = {});
+    void clearUserSlot(int slot);
+    // Sets what the amp's circuits are built with (parts_) and bumps its revision; false when nothing changed.
+    bool setPlayedParts(int amp, const std::map<std::string, double>& factors);
+    // A user amp's edits: its slot's newest recipe gets `factors` and is set again (Reduced validation). An empty slot starts from the
+    // default recipe it plays; an unreadable slot is left alone.
+    void setUserPartFactors(int slot, const std::map<std::string, double>& factors);
+    void restoreUserAmps(const juce::ValueTree& tree);
+    // A SLOT node of a state, read: what restoreUserAmps and placePresetUserAmps put into a slot. `problem` is set when it cannot be used.
+    struct SlotRead {
+        std::optional<UserAmps::Passing> passing;
+        std::optional<sas::AmpRecipe> newest;
+        std::optional<sas::AmpDef> def;  // buildPassed's amp for `passing`
+        std::string problem;
+    };
+    static SlotRead readUserSlot(const juce::ValueTree& slot, int s);
+    void putUserSlot(int s, SlotRead read);  // into slot s, unless it holds the same already
+    // The user slots of a preset (loadPreset): each carried slot placed as My amps would; returns per slot of the preset where it went (-1:
+    // not loaded, or not carried).
+    std::array<int, UserAmps::kSlots> placePresetUserAmps(const juce::ValueTree& tree, PresetUserAmps* skipped);
+    void restoreState(const void* data, int size, bool preset, PresetUserAmps* skipped);
+    void restoreLaneBGainPots(const juce::XmlElement& saved);  // a project older than clean_gain__2, gain4__2, gain5__2
 
     // Per amp: the APVTS value behind each preamp knob (nullptr = the knob's default) and presence.
     struct AmpParams {
@@ -563,7 +667,8 @@ private:
         std::atomic<float>* presence = nullptr;
         std::atomic<float>* vibSpeed = nullptr;
     };
-    std::array<std::vector<AmpParams>, 2> ampParams_;  // per instance of the amp, then per amp of the list
+    std::array<std::vector<AmpParams>, 2> ampParams_;  // per instance of the amp, then per amp of the list; a user slot's under defsLock_
+    AmpParams makeAmpParams(const sas::AmpDef& def, int instance);
 
     // One per amp of the rack (the second plays only while there is a parallel): the circuits being played, and the next ones, which are built off
     // the audio thread and swapped in between blocks.
@@ -679,6 +784,7 @@ private:
     std::atomic<float> meterMax_[kMaxMeters] = {};
     std::atomic<int> meterCount_{0};
     std::atomic<float> inputPeak_{0.0f}, outputPeak_{0.0f}, inputMax_{0.0f}, outputMax_{0.0f}, gateGain_{1.0f}, idleMa_{0.0f};
+    std::array<std::atomic<int>, 2> playedQuality_{};  // see playedQuality(int)
     std::vector<float> mono_;
     sas::ChainSettings settings_, settingsB_;
 

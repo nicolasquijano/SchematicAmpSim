@@ -1,0 +1,3 @@
+* No master volume: the previous block (usually the tone stack) drives the phase inverter straight, as in the amps without one
+* (the Twin, the AC30, the Plexi). A block joins two different nodes, so RLINK, a 1 ohm link, stands for the wire.
+R $RLINK in out 1

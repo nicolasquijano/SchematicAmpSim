@@ -1,0 +1,41 @@
+* The Ampeg SVT power amp (amps/svt_bass300) with four 6550 (KT88) as two parallel pairs: the SVT's 12BH7 cathode followers as its ideal buffers (GF1 / GF2, 4 mA/V
+* into RF1 / RF2 250 ohm) whose grids take the phase inverter's outputs with R16 / R18 150k to the bias supply (VBIAS -49 V behind 1k,
+* CBIAS 10u), R29 / R26 15k7 into the power grids, the 6550 on fixed bias with 0.5 ohm cathode sense resistors, screens on the SVT's stiff
+* 350 V supply (VSCR) through 2.55 ohm, the output transformer at the SVT's load per tube (2400 plate to plate, 6 H and 30 ohm per half; the
+* SVT's 4 ohm secondary is wound here as 8 ohm with the 4 ohm point as the feedback tap bk, so every power block feeds back from its 4 ohm
+* point) and the SVT's 660 V supply: R49 4.7k + C11 30u to the rail x. in is the first phase from the phase inverter, db the second; a the HT.
+*@power {"ht_source":"VHT","ht_node":"a","load_resistor":"$RLOAD","transformer_parasitics":{"primary_pf":150,"core_loss_ohms":51000},"bias":{"source":"VBIAS","idle_resistors":["$DCR_PT","$DCR_PB"],"tubes_per_half":2},"tubes":[{"name":"6550","model":"6550DS","pmax_w":35.0,"bias_scale":1.0},{"name":"EL34","model":"EL34","pmax_w":25.0,"bias_scale":0.6975},{"name":"6L6GC","model":"6L6GCDS","pmax_w":30.0,"bias_scale":0.873}],"supply":{"mains_hz":60,"vac_peak":735,"rect_source_ohms":60,"ht_dc_source":660,"rect_drop":4,"reservoir_farads":50e-6,"tie_ohms":1.0,"settle_seconds":0.5}}
+S VHT a 1 660
+S VBIAS $bias 1k -49
+C $CBIAS $bias 0 10u
+V $VSCR $vs 20 350
+R $R16 in $bias 150k
+R $R18 db $bias 150k
+G $GF1 $kcf1 in 0 4m
+G $GF2 $kcf2 db 0 4m
+R $RF1 $kcf1 0 250
+R $RF2 $kcf2 0 250
+R $R29 $kcf1 $g1 15k7
+R $R26 $kcf2 $g2 15k7
+P $V4 $g1 $pt $s1 $kt 6550DS 2
+P $V5 $g2 $pbm $s2 $kb 6550DS 2
+R $RK1 $kt 0 0.5
+R $RK2 $kb 0 0.5
+R $RS1 $vs $s1 2.55
+R $RS2 $vs $s2 2.55
+R $DCR_PT $pt $npt 30
+R $DCR_PB $pbm $npb 30
+.param n8 = 2*1/sqrt(2400/8)
+.xfmr $OT L=6 SAT=7
+  W $npt a 1 pri
+  W a $npb 1 pri
+  W t8 bk 0.2929*n8 sec
+  W bk 0 0.7071*n8 sec
+  K pri pri 0.9999
+  K pri sec 0.9995
+  K sec sec 0.9998
+.end
+R $RLOAD t8 0 8
+R $R49 a x 4.7k
+C $C11 x 0 30u
+R $RPREAMP x 0 11k

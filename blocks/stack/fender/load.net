@@ -1,0 +1,9 @@
+* The whole stack (it is linear), repeated before a cut; the pots are the same parts, so the knobs reach the copy.
+C $C7 in $t 250p
+R $R17 in $n 100k
+C $C8 $n $u 0.1u
+C $C9 $n $m 0.047u
+R $VRTT $t $w 1
+R $VRTB $w $u 1
+R $VRB $u $m 1
+R $VRM $m 0 1

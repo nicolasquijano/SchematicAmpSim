@@ -8,6 +8,8 @@
 #include "AmpFace.h"
 #include "PluginProcessor.h"
 #include "sas/amp_def.h"
+#include "UserAmpLibraryUi.h"
+#include "sas/amp_library.h"
 #include "sas/eq.h"
 #include "sas/tuner.h"
 
@@ -190,6 +192,7 @@ private:
 
 class RackPage;
 class CircuitPage;
+class BuilderPage;
 class AmpPanelB;
 class CabinetPanelB;
 
@@ -232,8 +235,29 @@ public:
     void updateImpulseStatus();  // the impulse names and response curves of the cabinet unit (the timer calls it)
     void showModule(sas::SlotRef slot);  // opens a module of the rack page
     CircuitPage& circuitPage() { return *circuitPage_; }  // for the tests
+    BuilderPage& builderPage() { return *builderPage_; }  // for the tests
+    AmpFace* ampFace() { return face_.get(); }  // for the tests: the amp's front (artwork, or drawn for a user amp), null when it has none
+    // Shows "Lite and Eco play user amps in Normal." under the quality while a user amp is chosen in Lite or Eco (the timer calls it; public
+    // for the tests).
+    void updateQualityNote();
+    const juce::Label& qualityNote() const { return qualityNote_; }
+    juce::Colour titleColour() const { return look_.accent(); }  // for the tests: the colour of the amp's name in the header
+    juce::Colour headerBackground() const { return look_.background(); }
+    juce::ComboBox& tubeBox() { return tube_; }  // for the tests: POWER TUBES of the amp condition
+    static float contrastRatio(juce::Colour a, juce::Colour b);   // WCAG contrast ratio, 1 to 21
+    static juce::Colour readableOn(juce::Colour colour, juce::Colour background);  // `colour`, lightened until its contrast is at least 4.5
     void selectPage(int page) { setPage(page); }
-    juce::StringArray pageNames() const { return {rackTab_.getButtonText(), tunerTab_.getButtonText(), circuitTab_.getButtonText()}; }
+    juce::StringArray pageNames() const { return {rackTab_.getButtonText(), tunerTab_.getButtonText(), circuitTab_.getButtonText(), builderTab_.getButtonText()}; }
+    // The timer's 4 Hz part (public for the tests): shows the amp lane A selects, and shows a user amp again when the processor installed a
+    // new build of it (its knobs, theme and Circuit drawing); gives the Builder page the user slot selected in lane A (none for a factory amp).
+    void refreshUserAmp();
+    void refreshBuilder();
+    // For the tests: the amp's name in the header, the room resized() gave it, and the width its text needs at the title's font (wider than the
+    // room: paint squeezes it, then cuts it with "...").
+    juce::String titleText() const { return title_; }
+    juce::Rectangle<int> titleBounds() const { return titleBounds_; }
+    float titleTextWidth() const;
+    juce::TextButton& pageTab(int i) { return i == 0 ? rackTab_ : i == 1 ? tunerTab_ : i == 2 ? circuitTab_ : builderTab_; }
     // The input and output meters in the header (always there, whatever the page).
     float headerInputDb() const { return headIn_.levelDb(); }
     float headerOutputDb() const { return headOut_.levelDb(); }
@@ -243,14 +267,42 @@ public:
     juce::Slider& headerInputKnob() { return headInKnob_; }  // the input and output levels, in the header with the meters
     juce::Slider& headerOutputKnob() { return headOutKnob_; }
     float totalCpu() const;  // the cost of the modules of the rack, in percent of a block
+    // My amps (the "My amps" section of the amp list): the library's amps as last read, read again now, whether an entry can be chosen (a
+    // slot holds it already or one is free), choosing one (UserAmpLibraryUi::choose), and the note under the list when it could not be.
+    const std::vector<sas::LibraryEntry>& libraryEntries() const { return library_.entries(); }
+    void reloadLibrary();  // reads the library now
+    void checkLibrary();   // reads it only if the folder changed (the timer does this about once a second)
+    bool libraryEntryEnabled(int entry) const;
+    void chooseLibraryAmp(int entry);
+    juce::String libraryMessage() const { return libraryNote_.getText(); }
+    // A My amps row loads its amp only when it is clicked or Enter is pressed on it, not when the keyboard moves the selection over it (that
+    // would fill a slot with every amp passed). For the tests: the row of a library entry (-1 if not shown), the keyboard moving there, a
+    // click on a row, Enter on the selected row.
+    int libraryRow(int entry) const;
+    void selectAmpListRow(int row) { ampList_.selectRow(row); }
+    void clickAmpListRow(int row);
+    void pressEnterOnAmpList() { returnKeyPressed(ampList_.getLastRowSelected()); }
 
 private:
+    static constexpr int kLibraryRow = -1000;  // shown_: kLibraryRow - k is the k-th amp of library_
+    UserAmpLibraryUi::LibraryView library_;  // shared with the Builder page
+    juce::String libraryChoiceNote_;         // why the last entry chosen did not load (shown for a few seconds)
+    int libraryLook_ = 0;
+    juce::Label libraryNote_;
+    juce::Label qualityNote_;  // see updateQualityNote
+    juce::uint32 libraryNoteUntilMs_ = 0;
+    void showLibraryNote(const juce::String& text);
+    void updateLibraryNote();
+    void libraryRead(bool changed);
     // The amp list (a ListBox over the amp parameter's choices).
     int getNumRows() override;
     void paintListBoxItem(int row, juce::Graphics&, int w, int h, bool selected) override;
     void selectedRowsChanged(int lastRow) override;
+    void listBoxItemClicked(int row, const juce::MouseEvent&) override;
+    void returnKeyPressed(int lastRowSelected) override;
+    void activateLibraryRow(int row);  // a My amps row clicked or entered: its amp into a slot
     juce::Component* refreshComponentForRow(int row, bool selected, juce::Component* existing) override;  // the star that marks a favourite
-    void refreshAmpList();  // applies the search box to the list (the rows are positions in shown_)
+    void refreshAmpList(bool scroll = true);  // applies the search box to the list (the rows are positions in shown_)
 
     void timerCallback() override;
     void chooseImpulseResponse(int slot);
@@ -262,7 +314,7 @@ private:
     void showAmp(int index);  // rebuilds the amp-specific knobs, jack list and title
     void styleCombo(juce::ComboBox&, const char* paramId, std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment>&);
     void styleCaption(juce::Label&, const juce::String&);
-    void setPage(int page);  // 0 = rack, 1 = tuner, 2 = circuit
+    void setPage(int page);  // 0 = rack, 1 = tuner, 2 = circuit, 3 = builder
     void drawLogo(juce::Graphics&, juce::Rectangle<float>) const;
     void applyTheme(const sas::AmpDef&);  // colours of the shown amp
     // The amp unit and the cabinet unit of the rack page: their controls live in two panels the editor owns.
@@ -318,7 +370,7 @@ private:
     std::vector<int> shown_;  // the rows of the amp list: an amp index that matches the search, or -(group + 1) for the header of a group (clean, crunch, high gain, bass, other)
     juce::ComboBox quality_, jack_, cab_, pickup_, tube_, noise_, unit_, tunerTuning_;
     juce::Label tunerTuningCaption_;
-    std::unique_ptr<AmpFace> face_;  // the amp's front, for amps that have a faceplate (replaces the generic knobs)
+    std::unique_ptr<AmpFace> face_;  // the amp's front: the artwork of a factory amp that has one, or the drawn face of a user amp (replaces the generic knobs)
     SwitchBox selBox_[6];  // the amp's own switches
     juce::Label selCaption_[6];
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> qualityAtt_, cabAtt_, pickupAtt_, noiseAtt_, unitAtt_, tunerTuningAtt_;
@@ -337,7 +389,7 @@ private:
     juce::ToggleButton tunerOn_{"Tuner on"}, tunerMute_{"Mute output"};
     juce::ToggleButton vibrato_{"Vibrato"};  // shown only for amps that have an optical tremolo
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> alignAtt_, speakerIntenseAtt_, tunerOnAtt_, tunerMuteAtt_, vibratoAtt_;
-    juce::TextButton rackTab_{"Rack"}, tunerTab_{"Tuner"}, circuitTab_{"Circuit"};
+    juce::TextButton rackTab_{"Rack"}, tunerTab_{"Tuner"}, circuitTab_{"Circuit"}, builderTab_{"Builder"};
     juce::TextButton loadA_{"Load..."}, clearA_{"Clear"}, loadB_{"Load..."}, clearB_{"Clear"};
     IrCurve curveA_, curveB_;
     juce::TextButton namLoad_{"Load model..."}, namClear_{"Clear"};  // the NAM Loader amp's model
@@ -349,6 +401,10 @@ private:
     std::unique_ptr<CabinetPanelB> cabPanelB_;
     juce::Rectangle<int> cpuBounds_, titleBounds_;  // the amp's name: what is left of the header to the left of the level meters
     std::unique_ptr<CircuitPage> circuitPage_;
+    std::unique_ptr<BuilderPage> builderPage_;
+    unsigned shownUserRevision_ = 0;  // processor_.userAmpRevision() of the user amp shown, last seen
+    std::size_t shownUserLook_ = 0;   // userAmpLook() of the user amp shown, when it was shown
+    static std::size_t userAmpLook(const sas::AmpDef& def);  // a hash of what showAmp takes from a user amp
     std::unique_ptr<RackPage> rackPage_;  // declared last: it goes first, and lets go of the panels
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(SasEditor)

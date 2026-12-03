@@ -59,6 +59,11 @@ public:
     juce::String editableText(int i) const { return shownText(drawings_[std::size_t(view_)].values[std::size_t(editableIndex(i))]); }
     void editValue(int i, int dir) { stepValue(drawings_[std::size_t(view_)].values[std::size_t(editableIndex(i))], dir); }
     void applyEdits();
+    // Where a user amp's edit of a part stands (a factory amp's edits are always Played): Checking while it waits to be sent or is being
+    // validated (drawn in the label colour), Refused when the newest recipe failed (drawn red, the tip gives the first reason). Played: what
+    // plays is what the page shows.
+    enum class UserEdit { Played, Checking, Refused };
+    UserEdit userEdit(const juce::String& name) const;
     // The power amp's voicings: how many the amp has, the position chosen in one (0 = as drawn), and choosing one (the edits are given on tick()).
     int voicingCount() const { return int(voicings_.size()); }
     int voicingChoice(int i) const { return voicingPosition(voicings_[std::size_t(i)]); }
@@ -84,6 +89,7 @@ public:
         return n;
     }
     void hoverValue(int i) { valueHover_ = i < 0 ? -1 : editableIndex(i); repaint(); }  // for the tests: the mouse is on this component
+    bool hovering() const { return valueHover_ >= 0; }  // for the tests: the mouse is on a component of the drawing
     // What the component does in the circuit (the role the page tells the user about when the mouse is on it); empty when unknown.
     juce::String roleOf(const juce::String& name) const {
         const auto& m = view_ > 0 && view_ == int(drawings_.size()) - 1 ? powerRoles_ : roles_;  // the power amp's drawing has its own netlist

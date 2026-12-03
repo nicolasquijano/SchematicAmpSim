@@ -1,0 +1,5 @@
+* The linear part of the grid network, repeated before a cut: R15 || C17 and the Miller capacitance. The clipping diodes stay in the
+* block itself (they clip behind R15 there), so the stage before the cut never sees a conducting nonlinearity.
+R $R15 in $g 27k
+C $C17 in $g 2n2
+C $CIN $g 0 130p

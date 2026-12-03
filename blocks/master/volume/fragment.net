@@ -1,0 +1,4 @@
+* The JCM800 2203 master volume: VR2, 1M log, its wiper is the output.
+*@knob {"role":"master","default":0.5,"pot":{"type":"wiper","top":"$VR2T","bottom":"$VR2B","total":1e6,"taper":"log"}}
+R $VR2T in out 1
+R $VR2B out 0 1

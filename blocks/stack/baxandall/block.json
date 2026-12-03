@@ -1,0 +1,9 @@
+{
+  "label": "Baxandall tone stack",
+  "version": 1,
+  "in": "in",
+  "out": "out",
+  "knobs": ["treble", "bass"],
+  "supply_ma": 0,
+  "input_load": "load.net"
+}

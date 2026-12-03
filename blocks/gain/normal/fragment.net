@@ -1,0 +1,15 @@
+* A 12AX7 gain stage: V1A of the JCM800 2203 (100k plate, 2k7 cathode bypassed by 0.68u), the 2203's supply decoupling (R8 10k,
+* C21B 50u), coupling cap C3 and the GAIN pot (1M log, the 2203's VR1) whose wiper is the output. RS: a 68k grid stopper (as the first stage after the input it is the 2203's R3, which the input block no longer carries; behind another gain stage it is a design choice, the 2203 has none there), CIN: the triode's Miller capacitance behind it.
+* Departure from the 2203: its C2 (100p from V1A's plate to its cathode) is left out.
+*@knob {"role":"gain","default":0.6,"pot":{"type":"wiper","top":"$VRT","bottom":"$VRB","total":1e6,"taper":"log"}}
+R $RS in $g 68k
+C $CIN $g 0 100p
+T $V $g $p $k 12AX7
+R $RA $b $p 100k
+R $RK $k 0 2.7k
+C $CK $k 0 0.68u
+R $RD x $b 10k
+C $CD $b 0 50u
+C $CC $p $c 0.022u
+R $VRT $c out 1
+R $VRB out 0 1

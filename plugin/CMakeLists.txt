@@ -45,12 +45,18 @@ target_sources(SchematicAmpSim PRIVATE
   ProcessorMulti.cpp
   MultiPanel.cpp
   ProcessorState.cpp
+  UserAmps.cpp
+  UserAmps.h
   ProcessorCommon.h
   PluginProcessor.h
   AmpFace.cpp
   AmpFace.h
   PluginEditor.cpp
   CircuitPage.cpp
+  BuilderPage.cpp
+  BuilderPage.h
+  UserAmpLibraryUi.cpp
+  UserAmpLibraryUi.h
   EditorWidgets.cpp
   EqCurve.cpp
   PluginEditor.h

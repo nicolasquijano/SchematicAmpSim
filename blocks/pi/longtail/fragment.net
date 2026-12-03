@@ -1,0 +1,21 @@
+* The JCM800 2203 phase inverter (V3, ECC83 long-tailed pair) with its feedback and presence network. out is the first phase (the
+* 2203's dt), db the second; bk is the output transformer's feedback tap (the power block). R22 100k: negative feedback.
+*@knob {"role":"presence","resistor":"$VR6","scale":22e3,"min_ohms":50,"default":0.5}
+*@power {"nfb_resistor":"$R22"}
+C $C9 in $ga 0.022u
+R $R17 $ga $f1 1M
+R $R16 $kc $f1 470
+R $R19 $f1 $gb 1M
+C $C15 $gb $f2 0.1u
+R $R20 $f1 $f2 10k
+R $R23 $f2 0 4.7k
+T $V3A $ga $pa $kc 12AX7
+T $V3B $gb $pb $kc 12AX7
+R $R18 x $pa 82k
+R $R21 x $pb 100k
+C $C14 $pa out 0.022u
+C $C16 $pb db 0.022u
+C $C18 out db 47p
+C $C17 $f2 $pr 0.1u
+R $VR6 $pr 0 5k
+R $R22 bk $f2 100k

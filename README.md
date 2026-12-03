@@ -123,6 +123,8 @@ still change between 0.x versions. Versioning and the steps of a release are in 
   | Lite | Full preamp circuit, behavioural power amp fitted against the full circuit |
   | Eco | Lite plus tabulated tube curves and a lighter solver; the multi-stage preamp is split in parts |
   | Efficient | Full circuit with the preamp at 2x and the power amp at the host rate: lighter than Normal, close in tone |
+
+  User amps (Amp Builder) play Lite and Eco in Normal.
 - **Amp condition** (Effects page): output-tube type (EL34 / 6L6GC / 6550 on the amps with a fixed bias,
   re-biased to the same share of the tube's dissipation rating), a bias control with the plate current in mA
   read from the circuit, noise and hum (hiss at the input, mains hum that depends on the pickup), wear
@@ -133,6 +135,13 @@ still change between 0.x versions. Versioning and the steps of a release are in 
   `engine/src/condition.cpp`). `tools/sas_bias_cal` computes the `bias_scale` of each alternative tube. A **SAG** knob (next to BIAS) sets how soft the supply is.
 - **Circuit page:** the schematic of the amp with live level meters on every stage. Hover a component for a tip on what it does to the sound, change a resistor or
   capacitor with the wheel, swap the preamp tubes and the phase inverter (12AX7 / 12AT7 / 12AY7), and save the edits as the amp's own presets.
+- **Amp Builder** (Builder page): design your own amp from blocks and play it. Pick a variant for each card (input, 1 to 5 gain stages, a cathode follower,
+  a Marshall, Fender, Vox, Hiwatt or Baxandall stack, master, phase inverter, two or four power tubes); every build and every edit on the Circuit page is
+  checked in the background (convergence, no oscillation, a hot input) and level matched to the factory amps, and a refused edit never reaches the sound.
+  Each edit gets a quick check (the hot input at a few positions of the gain pots); **Save to My amps** runs the full check over every combination of the
+  gain pots (about 15 s with five stages), and an amp that fails it cannot be saved.
+  The result plays in one of eight slots (**User amp 1** to **8**) with its name, its colour and a generic face, is stored inside the project, and
+  **Save to My amps** keeps it in `Documents\Schematic Amp Sim\Amps` for any project. Limits: one channel, Lite and Eco play it in Normal.
 - **Cabinet page:** off, a simple filter, or two impulse responses (A and B, each with its response curve) mixed with an equal-power blend; both are stored inside the project. Speaker dynamics sit between the amp and the cabinet: cone excursion (the motor force falls and the suspension stiffens as the cone is pushed), voice-coil heating and cone break-up, with an Intense mode. The values are typical figures, tuned by ear. **Stereo** (the amp is mono inside): the Width knob puts impulse A in the left ear and B in the right one (two microphones, one on each side; 0 blends both into both ears), and Double adds automatic double tracking, a second take with a different, slowly modulated delay in each ear (8 to 30 ms), which also works with the cabinet filter or a single impulse. Both are off by default, which leaves the same signal in both ears. A mono track can feed the stereo output.
 - **Tube-screamer style pedal** in front of the amp (drive, tone, level).
 - **Compressor pedal** (Effects page, in front of everything else), solved as a circuit from a transcription of a classic compressor-pedal schematic (AionFX trace v1.0, `engine/data/compressor.net`): an LM13700 OTA gain cell, a transistor full-wave envelope detector and the feedback that closes the loop, with Sustain, Blend, Tone, Level and the Attack switch (which in the circuit selects fast or slow release). It needed two new devices in the engine: an Ebers-Moll NPN that saturates and the OTA. It costs about 9 % of a core while on. The transistor, OTA and diode values are typical figures; the drawing prints none.

@@ -1,0 +1,9 @@
+{
+  "label": "Master volume",
+  "version": 1,
+  "in": "in",
+  "out": "out",
+  "knobs": ["master"],
+  "supply_ma": 0,
+  "input_load": "load.net"
+}

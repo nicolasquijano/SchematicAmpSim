@@ -48,6 +48,12 @@ AmpPanelB::AmpPanelB(SasProcessor& p)
     ampBox_.onChange = [this] { processor_.resetTubes(kInstance); processor_.applyDefaultAmpPreset(kInstance); };  // the new amp comes with its own tubes
     caption(*this, qualityCaption_, tr("QUALITY"));
     fillCombo(*this, quality_, p, ids::quality, kInstance, qualityAtt_);
+    qualityNote_.setText(tr("Lite and Eco play user amps in Normal."), juce::dontSendNotification);
+    qualityNote_.setFont(AmpLookAndFeel::font(10.5f));
+    qualityNote_.setJustificationType(juce::Justification::topLeft);
+    qualityNote_.setMinimumHorizontalScale(1.0f);
+    qualityNote_.setBorderSize({});
+    addChildComponent(qualityNote_);
     caption(*this, jackCaption_, tr("INPUT JACK"));
     addAndMakeVisible(jack_);
     wireIndex(jack_, p, pid(ids::jack, kInstance));
@@ -92,6 +98,7 @@ AmpPanelB::AmpPanelB(SasProcessor& p)
 
 void AmpPanelB::rebuildForAmp() {
     shownAmp_ = processor_.selectedAmpIndex(kInstance);
+    shownUserRevision_ = processor_.isUserAmp(shownAmp_) ? processor_.userAmpRevision(shownAmp_ - processor_.userSlotFirst()) : 0u;
     const auto& def = processor_.amps()[std::size_t(shownAmp_)];
     knobs_.clear();
     for (const auto& u : def.ui) {
@@ -114,16 +121,27 @@ void AmpPanelB::rebuildForAmp() {
         for (std::size_t q = 0; q < sd.positions.size(); ++q) selBox_[i].addItem(tr(sd.positions[q].label), int(q) + 1);
         selCaption_[i].setText(tr(sd.label), juce::dontSendNotification);
     }
+    // A user amp's output tubes are its power block's (the tube parameter does not apply to it): only those, and the box is off.
+    const bool userAmp = processor_.isUserAmp(shownAmp_);
+    const std::size_t offered = userAmp ? std::min<std::size_t>(1, def.power.tubes.size()) : def.power.tubes.size();
     tube_.clear(juce::dontSendNotification);
-    for (std::size_t t = 0; t < def.power.tubes.size(); ++t) tube_.addItem(juce::String(def.power.tubes[t].name), int(t) + 1);
-    tube_.setEnabled(def.power.tubes.size() > 1);
+    for (std::size_t t = 0; t < offered; ++t) tube_.addItem(juce::String(def.power.tubes[t].name), int(t) + 1);
+    tube_.setEnabled(offered > 1);
+    tube_.setTooltip(userAmp ? tr("The output tubes are set by the power block.") : juce::String());
     bias_.setEnabled(def.power.bias.adjustable());
     bias_.setAlpha(def.power.bias.adjustable() ? 1.0f : 0.4f);
     resized();
 }
 
 void AmpPanelB::timerCallback() {
-    if (processor_.selectedAmpIndex(kInstance) != shownAmp_) rebuildForAmp();
+    // Another amp, or a new build of the user amp shown (its knobs, jacks and tubes may have changed).
+    if (processor_.selectedAmpIndex(kInstance) != shownAmp_ ||
+        (processor_.isUserAmp(shownAmp_) && processor_.userAmpRevision(shownAmp_ - processor_.userSlotFirst()) != shownUserRevision_))
+        rebuildForAmp();
+    {
+        const auto chosen = static_cast<sas::Quality>(juce::jlimit(0, 4, int(processor_.apvts.getRawParameterValue(pid(ids::quality, kInstance))->load() + 0.5f)));
+        qualityNote_.setVisible(processor_.isUserAmp(shownAmp_) && SasProcessor::playedQuality(chosen, true) != chosen);
+    }
     if (shownAmp_ < 0) return;
     const auto& def = processor_.amps()[std::size_t(shownAmp_)];
     auto sync = [](juce::ComboBox& box, int now) {
@@ -155,6 +173,7 @@ void AmpPanelB::resized() {
         left.removeFromTop(4);
         jackCaption_.setBounds(left.removeFromTop(16));
         jack_.setBounds(left.removeFromTop(24));
+        qualityNote_.setBounds(left.removeFromTop(32).withTrimmedTop(4));  // (shown while a user amp is chosen in Lite or Eco)
         in.removeFromLeft(10);
         int selectors = 0;
         for (int i = 0; i < 6; ++i)

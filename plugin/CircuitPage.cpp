@@ -360,6 +360,11 @@ void CircuitPage::load(int which, const sas::AmpDef& def) {
 #else
     juce::ignoreUnused(def);
 #endif
+    if (!dr.art && processor_.isUserAmp(ampIndex_) && (which == 0 || which == powerIndex())) {  // a user amp: the builder's drawings
+        const auto drawings = processor_.userAmpDrawings(ampIndex_ - processor_.userSlotFirst());
+        const std::string& svg = which == powerIndex() ? drawings.powerSvg : drawings.preampSvg;
+        if (auto xml = juce::XmlDocument::parse(juce::String::fromUTF8(svg.data(), int(svg.size())))) dr.art = juce::Drawable::createFromSVG(*xml);
+    }
     if (!dr.art) return;
     host_.addChildComponent(*dr.art);
     dr.art->setInterceptsMouseClicks(false, false);
@@ -686,7 +691,16 @@ int CircuitPage::editableCount() const {
 }
 
 void CircuitPage::applyEdits() {
-    for (const auto& [name, f] : pending_) processor_.setPartFactor(ampIndex_, name.toStdString(), f);
+    if (processor_.isUserAmp(ampIndex_)) {  // a user amp: every edit is validated again, so they go together (one validation)
+        auto factors = processor_.partFactors(ampIndex_);
+        for (const auto& [name, f] : pending_) {
+            if (std::abs(f - 1.0) < 1e-6) factors.erase(name.toStdString());
+            else factors[name.toStdString()] = f;
+        }
+        processor_.setPartFactors(ampIndex_, factors);
+    } else {
+        for (const auto& [name, f] : pending_) processor_.setPartFactor(ampIndex_, name.toStdString(), f);
+    }
     pending_.clear();
 }
 
@@ -1061,10 +1075,13 @@ void CircuitPage::paintOverChildren(juce::Graphics& g) {
     for (std::size_t i = 0; i < dr.values.size() && showValues_; ++i) {
         const auto& v = dr.values[i];
         const bool edited = v.name.isNotEmpty() && std::abs(valueFactor(v) - 1.0) > 1e-6;
+        const UserEdit state = userEdit(v.name);
         const auto box = valueBox(dr, v).expanded(6.0f, 0.0f);
         const auto justification = v.align == 'R' ? juce::Justification::centredRight : v.align == 'C' ? juce::Justification::centred : juce::Justification::centredLeft;
         const juce::String text = shownText(v);
-        if (edited) {  // a changed component (a preset's voicing, or the user's edit) stands out: a lit label with a frame round the new value
+        if (edited || state != UserEdit::Played) {  // a changed component (a preset's voicing, or the user's edit) stands out: a lit label with a frame round the new value
+            // A user amp's edit that is not played yet: in the label colour while it is validated, red when it was refused.
+            const auto colour = state == UserEdit::Refused ? levelColour(0.0f) : state == UserEdit::Checking ? look_.label() : look_.accent();
             const auto bold = AmpLookAndFeel::font(10.5f).withStyle("Bold");
             g.setFont(bold);
             juce::GlyphArrangement ga;
@@ -1072,9 +1089,9 @@ void CircuitPage::paintOverChildren(juce::Graphics& g) {
             const float w = ga.getBoundingBox(0, -1, true).getWidth() + 10.0f;
             const float x = v.align == 'R' ? box.getRight() - w : v.align == 'C' ? box.getCentreX() - w * 0.5f : box.getX();
             const auto pill = juce::Rectangle<float>(x, box.getCentreY() - 8.5f, w, 17.0f);
-            g.setColour(look_.accent().withAlpha(0.28f));
+            g.setColour(colour.withAlpha(0.28f));
             g.fillRoundedRectangle(pill, 5.0f);
-            g.setColour(look_.accent());
+            g.setColour(colour);
             g.drawRoundedRectangle(pill, 5.0f, 1.4f);
             g.drawText(text, pill.toNearestInt(), juce::Justification::centred);
             g.setFont(AmpLookAndFeel::font(9.5f));
@@ -1173,8 +1190,24 @@ void CircuitPage::paintTip(juce::Graphics& g, const Drawing& dr, const Drawing::
         if (role == r.role) text = &r;
     if (!text) return;
     const bool edited = std::abs(valueFactor(v) - 1.0) > 1e-6;
-    paintTipBox(g, valueBox(dr, v), tr(text->title) + "  " + v.name + "  " + shownText(v) + (edited ? "  (" + v.text + ")" : juce::String()), tr(text->body),
-                v.fixed ? tr("Fixed in the power amp: its bias and supply are calibrated together.") : tr("Wheel or drag: change the value. Double-click: back to the drawn one."), edited);
+    juce::String hint = v.fixed ? tr("Fixed in the power amp: its bias and supply are calibrated together.") : tr("Wheel or drag: change the value. Double-click: back to the drawn one.");
+    if (const auto state = userEdit(v.name); state == UserEdit::Checking) {
+        hint = tr("Being checked: the amp plays it once it passes.") + "\n" + hint;
+    } else if (state == UserEdit::Refused) {
+        const auto status = processor_.userAmpStatus(ampIndex_ - processor_.userSlotFirst());
+        hint = tr("Refused, the amp plays on without it:") + " " + (status.reasons.empty() ? juce::String() : juce::String(status.reasons.front())) + "\n" + hint;
+    }
+    paintTipBox(g, valueBox(dr, v), tr(text->title) + "  " + v.name + "  " + shownText(v) + (edited ? "  (" + v.text + ")" : juce::String()), tr(text->body), hint, edited);
+}
+
+CircuitPage::UserEdit CircuitPage::userEdit(const juce::String& name) const {
+    if (name.isEmpty() || !processor_.isUserAmp(ampIndex_)) return UserEdit::Played;
+    const auto status = processor_.userAmpStatus(ampIndex_ - processor_.userSlotFirst()).state;
+    if (pending_.count(name) != 0) return UserEdit::Checking;  // about to be sent
+    const auto part = name.toStdString();
+    if (std::abs(processor_.partFactor(ampIndex_, part) - processor_.playedPartFactor(ampIndex_, part)) < 1e-6) return UserEdit::Played;
+    using State = SasProcessor::UserAmpStatus::State;
+    return status == State::Failed ? UserEdit::Refused : status == State::Building ? UserEdit::Checking : UserEdit::Played;
 }
 
 // The box of a tip near `anchor`: a title line, what it does, and how to change it.

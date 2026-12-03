@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="130" height="360" viewBox="0 0 130 360">
+<defs>
+<linearGradient id="$grad1" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#e6c98c"/><stop offset="1" stop-color="#a88a52"/></linearGradient>
+<linearGradient id="$grad2" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#e6c98c"/><stop offset="1" stop-color="#a88a52"/></linearGradient>
+</defs>
+<path id="wire_$STAGE" d="M0,250 H60 M96,250 H130" fill="none" stroke="#6b5c44" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
+<path id="wire_static_$" d="M30,250 V266 M30,302 V312" fill="none" stroke="#5a4d3a" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<rect id="res_$RLINK" x="60" y="243" width="36" height="14" rx="3" fill="url(#$grad1)" stroke="#5a4630" stroke-width="1"/>
+<path id="res_$RLINK_bands" d="M68,243 V257 M74,243 V257 M80,243 V257" fill="none" stroke="#7a3b1f" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<ellipse id="valC_1_1@R:$RLINK" cx="78" cy="234" rx="1" ry="1" fill="none" stroke="none"/>
+<rect id="res_$R1" x="23" y="266" width="14" height="36" rx="3" fill="url(#$grad2)" stroke="#5a4630" stroke-width="1"/>
+<path id="res_$R1_bands" d="M23,274 H37 M23,280 H37 M23,286 H37" fill="none" stroke="#7a3b1f" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<ellipse id="valR_2_1M@R:$R1" cx="18" cy="286" rx="1" ry="1" fill="none" stroke="none"/>
+<path id="ground_$30_312" d="M22,312 H38 M25.2,317 H34.8 M28,322 H32" fill="none" stroke="#8c7a55" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

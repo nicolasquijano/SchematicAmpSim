@@ -330,7 +330,7 @@ KnobWithLabel::KnobWithLabel(juce::AudioProcessorValueTreeState& apvts, const ch
     slider_.setColour(juce::Slider::textBoxBackgroundColourId, juce::Colours::transparentBlack);
     slider_.setColour(juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
     addAndMakeVisible(slider_);
-    caption_.setText(tr(caption), juce::dontSendNotification);
+    caption_.setText(trKnobLabel(caption), juce::dontSendNotification);
     caption_.setJustificationType(juce::Justification::centred);
     caption_.setFont(AmpLookAndFeel::font(10.5f, true, 0.1f));
     addAndMakeVisible(caption_);

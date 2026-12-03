@@ -1,0 +1,38 @@
+* The AC30 power amp (amps/ac30_normal) with four EL84 as two parallel pairs: cathode bias (the AC30's 50 ohm || 220u on the common
+* cathode), R50 / R53 220k grid leaks to ground, 1.5k stoppers and 100 ohm screen resistors per tube (750 and 50 for each pair), the choke
+* CH1 (10 H, 100 ohm) and C46 22u after the reservoir feeding the plates and screens (node $b) and the rail x, and the output transformer at the AC30's load per tube
+* (4000 plate to plate, 6 H and 50 ohm per half) with a 16 ohm secondary tapped at 8 and 4 ohm (bk, the feedback tap). Left out: the
+* AC30's Cut control (it sits between the two grids). in is the first phase from the phase inverter, db the second; a the HT (the reservoir).
+*@power {"ht_source":"VHT","ht_node":"a","load_resistor":"$RLOAD","transformer_parasitics":{"primary_pf":150,"core_loss_ohms":84000},"bias":{"idle_resistors":["$DCR_PT","$DCR_PB"],"tubes_per_half":2},"tubes":[{"name":"EL84","model":"EL84","pmax_w":12.0,"bias_scale":1.0}],"supply":{"mains_hz":50,"vac_peak":500,"rect_source_ohms":110,"ht_dc_source":345,"rect_drop":25,"rect_tube":{"volts":50,"amps":0.25},"reservoir_farads":47e-6,"tie_ohms":15,"settle_seconds":0.15}}
+S VHT a 15 345
+R $R50 in 0 220k
+R $R53 db 0 220k
+R $RS_A in $g1 750
+R $RS_B db $g2 750
+P $V3 $g1 $pt $s1 $kc EL84 2
+P $V4 $g2 $pbm $s2 $kc EL84 2
+R $R70 $kc 0 50
+C $C47 $kc 0 220u
+R $R75 $b $s1 50
+R $R77 $b $s2 50
+R $DCR_PT $pt $npt 50
+R $DCR_PB $pbm $npb 50
+.param n16 = 2*1/sqrt(4000/16)
+.xfmr $OT L=6 SAT=1.6
+  W $npt $b 1 pri
+  W $b $npb 1 pri
+  W t16 $t8 0.2929*n16 sec
+  W $t8 bk 0.2071*n16 sec
+  W bk 0 0.5*n16 sec
+  K pri pri 0.9998
+  K pri sec 0.9993
+  K sec sec 0.9998
+.end
+R $RLOAD t16 0 16
+R $CH1 a $ch 100
+.xfmr $CHOKE L=10
+  W $ch $b 1 ch
+.end
+C $C46 $b 0 22u
+R $RX $b x 1
+R $RPREAMP x 0 75k

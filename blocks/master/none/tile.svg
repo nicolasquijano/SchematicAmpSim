@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="80" height="360" viewBox="0 0 80 360">
+<defs>
+<linearGradient id="$grad1" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#e6c98c"/><stop offset="1" stop-color="#a88a52"/></linearGradient>
+</defs>
+<path id="wire_$STAGE" d="M0,250 H22 M58,250 H80" fill="none" stroke="#6b5c44" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
+<path id="wire_static_$" d="" fill="none" stroke="#5a4d3a" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<rect id="res_$RLINK" x="22" y="243" width="36" height="14" rx="3" fill="url(#$grad1)" stroke="#5a4630" stroke-width="1"/>
+<path id="res_$RLINK_bands" d="M30,243 V257 M36,243 V257 M42,243 V257" fill="none" stroke="#7a3b1f" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<ellipse id="valC_1_1@R:$RLINK" cx="40" cy="234" rx="1" ry="1" fill="none" stroke="none"/>
+</svg>

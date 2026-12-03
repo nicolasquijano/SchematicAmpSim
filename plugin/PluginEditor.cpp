@@ -1,6 +1,8 @@
 #include "I18n.h"
 #include "PluginEditor.h"
 #include "CircuitPage.h"
+#include "BuilderPage.h"
+#include "UserAmpLibraryUi.h"
 #include "UiSettings.h"
 #include "IconData.h"
 #include "TubeData.h"
@@ -103,6 +105,12 @@ SasEditor::SasEditor(SasProcessor& p)
     }
     styleCaption(ampCaption_, tr("AMP"));
     styleCaption(qualityCaption_, tr("QUALITY"));
+    qualityNote_.setText(tr("Lite and Eco play user amps in Normal."), juce::dontSendNotification);
+    qualityNote_.setFont(AmpLookAndFeel::font(10.5f));
+    qualityNote_.setJustificationType(juce::Justification::topLeft);
+    qualityNote_.setMinimumHorizontalScale(1.0f);
+    qualityNote_.setBorderSize({});
+    addChildComponent(qualityNote_);
     styleCaption(jackCaption_, tr("INPUT JACK"));
     styleCaption(cabCaption_, tr("SOURCE"));
     addAndMakeVisible(tunerDisplay_);
@@ -139,7 +147,7 @@ SasEditor::SasEditor(SasProcessor& p)
     blendNote_.setText("A  <  >  B", juce::dontSendNotification);
     addAndMakeVisible(blendNote_);
     cabNote_.setFont(AmpLookAndFeel::font(10.5f));
-    for (juce::Button* b : std::initializer_list<juce::Button*>{&presets_, &alignOn_, &multiAlign_, &speakerIntense_, &tunerOn_, &tunerMute_, &vibrato_, &rackTab_, &tunerTab_, &circuitTab_, &loadA_, &clearA_, &loadB_, &clearB_,
+    for (juce::Button* b : std::initializer_list<juce::Button*>{&presets_, &alignOn_, &multiAlign_, &speakerIntense_, &tunerOn_, &tunerMute_, &vibrato_, &rackTab_, &tunerTab_, &circuitTab_, &builderTab_, &loadA_, &clearA_, &loadB_, &clearB_,
                                                            &namLoad_, &namClear_, &namCabLoad_, &namCabClear_})
         b->setButtonText(tr(b->getButtonText()));  // the texts these were built with are English
     cabNote_.setText(tr("IR plays the impulses above, mixed by the blend. Filter is a simple cabinet curve; Off is the raw amp."), juce::dontSendNotification);
@@ -231,7 +239,19 @@ SasEditor::SasEditor(SasProcessor& p)
     addAndMakeVisible(*rackPage_);
     circuitPage_ = std::make_unique<CircuitPage>(p, look_);
     addChildComponent(*circuitPage_);
-    for (auto* t : {&rackTab_, &tunerTab_, &circuitTab_}) {
+    builderPage_ = std::make_unique<BuilderPage>(p, look_);
+    addChildComponent(*builderPage_);
+    builderPage_->setLibrary(&library_);
+    builderPage_->onLibraryChanged = [this] { reloadLibrary(); };
+    // My amps: read when the editor opens and after a save; the timer looks at the folder about once a second (names, sizes and times only)
+    // and reads it again only when something there changed (a file copied in or edited by hand).
+    libraryNote_.setFont(AmpLookAndFeel::font(11.5f));
+    libraryNote_.setJustificationType(juce::Justification::topLeft);
+    libraryNote_.setMinimumHorizontalScale(1.0f);
+    libraryNote_.setColour(juce::Label::textColourId, juce::Colour(0xffe0584a));
+    addChildComponent(libraryNote_);
+    reloadLibrary();
+    for (auto* t : {&rackTab_, &tunerTab_, &circuitTab_, &builderTab_}) {
         t->setClickingTogglesState(true);
         t->setRadioGroupId(7);
         addAndMakeVisible(*t);
@@ -240,6 +260,7 @@ SasEditor::SasEditor(SasProcessor& p)
     rackTab_.onClick = [this] { setPage(0); };
     tunerTab_.onClick = [this] { setPage(1); };
     circuitTab_.onClick = [this] { setPage(2); };
+    builderTab_.onClick = [this] { setPage(3); };
 
     showAmp(processor_.selectedAmpIndex());
     setResizable(true, true);
@@ -318,7 +339,7 @@ juce::Component* SasEditor::refreshComponentForRow(int row, bool, juce::Componen
     return cell;
 }
 
-void SasEditor::refreshAmpList() {
+void SasEditor::refreshAmpList(bool scroll) {
     const auto query = ampSearch_.getText().trim();
     shown_.clear();
     // The favourites and the amps used last go first (when nothing is being searched); they are also in their own groups below.
@@ -336,6 +357,17 @@ void SasEditor::refreshAmpList() {
         if (!fav.empty()) {
             shown_.push_back(-6);
             shown_.insert(shown_.end(), fav.begin(), fav.end());
+        }
+    }
+    // My amps: the player's library, by name (choosing one loads it into a user slot, or selects the slot that holds it).
+    {
+        std::vector<int> mine;
+        const auto& entries = library_.entries();
+        for (std::size_t k = 0; k < entries.size(); ++k)
+            if (query.isEmpty() || juce::String::fromUTF8(entries[k].name.c_str()).containsIgnoreCase(query)) mine.push_back(kLibraryRow - int(k));
+        if (!mine.empty()) {
+            shown_.push_back(-7);
+            shown_.insert(shown_.end(), mine.begin(), mine.end());
         }
     }
     // Grouped by character, each group in alphabetical order; a group only shows when something in it matches.
@@ -364,17 +396,72 @@ void SasEditor::refreshAmpList() {
         const int row = pickedFromTop_ ? int(fit - shown_.begin()) : int(shown_.rend() - rit) - 1;
         sel.addRange(juce::Range<int>(row, row + 1));
         ampList_.setSelectedRows(sel, juce::dontSendNotification);
-        if (!pickedFromTop_) ampList_.scrollToEnsureRowIsOnscreen(row);
+        if (scroll && !pickedFromTop_) ampList_.scrollToEnsureRowIsOnscreen(row);
     } else {
         ampList_.setSelectedRows(sel, juce::dontSendNotification);
     }
     ampList_.repaint();
 }
 
+void SasEditor::reloadLibrary() { libraryRead(library_.update(true)); }
+
+void SasEditor::checkLibrary() { libraryRead(library_.update(false)); }
+
+void SasEditor::libraryRead(bool changed) {
+    if (!changed) return;  // the same amps and problems: the list stays as it is, scrolled where the player left it
+    refreshAmpList(false);  // the amp in use did not change: no scrolling to it
+    if (builderPage_) builderPage_->refreshLibrary();
+    updateLibraryNote();
+}
+
+bool SasEditor::libraryEntryEnabled(int entry) const {
+    const auto& entries = library_.entries();
+    return entry >= 0 && entry < int(entries.size()) && UserAmpLibraryUi::canChoose(processor_, entries[std::size_t(entry)].id);
+}
+
+void SasEditor::chooseLibraryAmp(int entry) {
+    const auto& entries = library_.entries();
+    if (entry < 0 || entry >= int(entries.size())) return;
+    juce::String message;
+    if (UserAmpLibraryUi::choose(processor_, entries[std::size_t(entry)].id, &message) < 0) {
+        showLibraryNote(message);
+        reloadLibrary();  // a file that went bad leaves the list (and the note under it says why once this message is gone)
+        return;
+    }
+    showLibraryNote({});
+    refreshUserAmp();  // the slot chosen, shown at once
+}
+
+void SasEditor::showLibraryNote(const juce::String& text) {
+    libraryChoiceNote_ = text;
+    libraryNoteUntilMs_ = juce::Time::getMillisecondCounter() + 8000;
+    updateLibraryNote();
+}
+
+void SasEditor::updateLibraryNote() {
+    // Why the last My amps entry chosen did not load (for a few seconds), else the library files that cannot be used, and why.
+    const juce::String text = libraryChoiceNote_.isNotEmpty() ? libraryChoiceNote_ : library_.problemsText();
+    if (text == libraryNote_.getText() && libraryNote_.isVisible() == text.isNotEmpty()) return;
+    libraryNote_.setText(text, juce::dontSendNotification);
+    libraryNote_.setTooltip(text);
+    libraryNote_.setVisible(text.isNotEmpty());
+    if (getWidth() > 0) resized();
+}
+
 void SasEditor::paintListBoxItem(int row, juce::Graphics& g, int w, int h, bool selected) {
     if (row < 0 || row >= int(shown_.size())) return;
+    if (shown_[std::size_t(row)] <= kLibraryRow) {  // an amp of My amps (dimmed when no slot can take it)
+        const auto k = std::size_t(kLibraryRow - shown_[std::size_t(row)]);
+        const auto& entries = library_.entries();
+        if (k >= entries.size()) return;
+        const bool can = UserAmpLibraryUi::canChoose(processor_, entries[k].id);
+        g.setColour(look_.text().withAlpha(can ? 0.8f : 0.35f));
+        g.setFont(AmpLookAndFeel::font(14.0f, false, 0.01f));
+        g.drawText(juce::String::fromUTF8(entries[k].name.c_str()), 12, 0, w - 16, h, juce::Justification::centredLeft);
+        return;
+    }
     if (shown_[std::size_t(row)] < 0) {  // the header of a group
-        static const char* const kTitles[] = {"Clean amps", "Crunch amps", "High-gain amps", "Bass amps", "Other", "Favorites"};
+        static const char* const kTitles[] = {"Clean amps", "Crunch amps", "High-gain amps", "Bass amps", "Other", "Favorites", "My amps"};
         g.setColour(look_.label());
         g.setFont(AmpLookAndFeel::font(10.5f, true, 0.12f));
         g.drawText(tr(kTitles[-shown_[std::size_t(row)] - 1]).toUpperCase(), 10, 4, w - 14, h - 4, juce::Justification::centredLeft);
@@ -396,6 +483,7 @@ void SasEditor::paintListBoxItem(int row, juce::Graphics& g, int w, int h, bool 
 void SasEditor::selectedRowsChanged(int lastRow) {
     if (lastRow < 0 || lastRow >= int(shown_.size())) return;
     const int amp = shown_[std::size_t(lastRow)];
+    if (amp <= kLibraryRow) return;  // an amp of My amps loads on a click or Enter only (activateLibraryRow), not as the selection passes
     if (amp < 0) {  // a header cannot be chosen: the list goes back to the amp in use
         juce::MessageManager::callAsync([safe = juce::Component::SafePointer<SasEditor>(this)] {
             if (safe != nullptr) safe->refreshAmpList();
@@ -417,6 +505,30 @@ void SasEditor::selectedRowsChanged(int lastRow) {
     processor_.applyDefaultAmpPreset(0);
 }
 
+void SasEditor::listBoxItemClicked(int row, const juce::MouseEvent&) { activateLibraryRow(row); }
+
+void SasEditor::returnKeyPressed(int lastRowSelected) { activateLibraryRow(lastRowSelected); }
+
+void SasEditor::activateLibraryRow(int row) {
+    if (row < 0 || row >= int(shown_.size()) || shown_[std::size_t(row)] > kLibraryRow) return;
+    // An amp of My amps: into a user slot (or the slot that holds it); the list then shows that slot.
+    chooseLibraryAmp(kLibraryRow - shown_[std::size_t(row)]);
+    juce::MessageManager::callAsync([safe = juce::Component::SafePointer<SasEditor>(this)] {
+        if (safe != nullptr) safe->refreshAmpList();
+    });
+}
+
+int SasEditor::libraryRow(int entry) const {
+    for (std::size_t r = 0; r < shown_.size(); ++r)
+        if (shown_[r] == kLibraryRow - entry) return int(r);
+    return -1;
+}
+
+void SasEditor::clickAmpListRow(int row) {
+    ampList_.selectRow(row);  // as a click does: the row is selected, then the model hears of the click (listBoxItemClicked)
+    activateLibraryRow(row);
+}
+
 void SasEditor::styleCombo(juce::ComboBox& box, const char* paramId,
                            std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment>& att) {
     addAndMakeVisible(box);
@@ -433,9 +545,30 @@ void SasEditor::styleCaption(juce::Label& l, const juce::String& text) {
     addAndMakeVisible(l);
 }
 
+float SasEditor::contrastRatio(juce::Colour a, juce::Colour b) {
+    // WCAG: (L1 + 0.05) / (L2 + 0.05) on the relative luminances, the lighter one on top.
+    auto luminance = [](juce::Colour c) {
+        auto lin = [](float v) { return v <= 0.03928f ? v / 12.92f : std::pow((v + 0.055f) / 1.055f, 2.4f); };
+        return 0.2126f * lin(c.getFloatRed()) + 0.7152f * lin(c.getFloatGreen()) + 0.0722f * lin(c.getFloatBlue());
+    };
+    const float la = luminance(a), lb = luminance(b);
+    return (std::max(la, lb) + 0.05f) / (std::min(la, lb) + 0.05f);
+}
+
+juce::Colour SasEditor::readableOn(juce::Colour colour, juce::Colour background) {
+    // Lightened toward white (the editor's backgrounds are dark) in small steps until it reads: the hue stays.
+    constexpr float kMinContrast = 4.5f;
+    for (int i = 0; i < 40 && contrastRatio(colour, background) < kMinContrast; ++i) colour = colour.interpolatedWith(juce::Colours::white, 0.08f);
+    return colour;
+}
+
 void SasEditor::applyTheme(const sas::AmpDef& def) {
-    look_.setTheme(EditorTheme::from(def.theme));
-    for (auto* l : {&ampCaption_, &qualityCaption_, &jackCaption_, &cabCaption_, &pickupCaption_, &tubeCaption_, &noiseCaption_, &unitCaption_, &conditionNote_})
+    auto theme = EditorTheme::from(def.theme);
+    // A user amp's accent is the colour its player chose for the panel, which can be as dark as the header: the editor (the amp's name, the
+    // arcs, the tabs) uses it lightened until it reads on the background. The drawn face keeps the colour itself.
+    if (processor_.isUserAmp(shownAmp_)) theme.accent = readableOn(theme.accent, theme.background);
+    look_.setTheme(theme);
+    for (auto* l : {&ampCaption_, &qualityCaption_, &jackCaption_, &cabCaption_, &pickupCaption_, &tubeCaption_, &noiseCaption_, &unitCaption_, &conditionNote_, &qualityNote_})
         l->setColour(juce::Label::textColourId, look_.label());
     for (auto* l : {&nameA_, &nameB_, &blendNote_, &cabNote_, &namName_, &namNote_, &namCabName_}) l->setColour(juce::Label::textColourId, look_.label());
     sendLookAndFeelChange();
@@ -444,14 +577,60 @@ void SasEditor::applyTheme(const sas::AmpDef& def) {
 
 void SasEditor::setPage(int page) {
     page_ = page;
-    for (int i = 0; i < 3; ++i) (i == 0 ? rackTab_ : i == 1 ? tunerTab_ : circuitTab_).setToggleState(i == page, juce::dontSendNotification);
+    juce::TextButton* tabs[] = {&rackTab_, &tunerTab_, &circuitTab_, &builderTab_};
+    for (int i = 0; i < 4; ++i) tabs[i]->setToggleState(i == page, juce::dontSendNotification);
+    if (page == 3) refreshBuilder();
     resized();
+}
+
+void SasEditor::refreshUserAmp() {
+    if (processor_.selectedAmpIndex() != shownAmp_) {
+        showAmp(processor_.selectedAmpIndex());
+        return;
+    }
+    if (!processor_.isUserAmp(shownAmp_)) return;
+    // A new build of the user amp shown was installed. When its blocks, name or colour changed (a change on the Builder page, a project), its
+    // knobs, theme and Circuit drawing come from the new amp. A build that only plays new component edits (the Circuit page's own) changes
+    // none of them: the amp is not shown again, so the page keeps the edits still waiting to be sent and the part under the mouse.
+    const unsigned revision = processor_.userAmpRevision(shownAmp_ - processor_.userSlotFirst());
+    if (revision == shownUserRevision_) return;
+    shownUserRevision_ = revision;
+    if (userAmpLook(processor_.amps()[std::size_t(shownAmp_)]) != shownUserLook_) showAmp(shownAmp_);
+}
+
+std::size_t SasEditor::userAmpLook(const sas::AmpDef& def) {
+    // What showAmp builds from a user amp: its name, theme, knobs and circuits (the netlists come from the blocks alone; the component edits
+    // are played on top of them, not written into them).
+    std::string s = def.name + '\n' + def.preamp.netlistText + '\n' + def.power.netlistText;
+    for (const auto& st : def.preamp.stages) s += '\n' + st.netlistText;
+    for (const auto& u : def.ui) s += '\n' + u.param;
+    const auto& t = def.theme;
+    for (auto c : {t.background, t.panel, t.edge, t.accent, t.label, t.text, t.knobTop, t.knobBottom, t.pointer}) s += ' ' + std::to_string(c);
+    return std::hash<std::string>{}(s);
+}
+
+void SasEditor::updateQualityNote() {
+    const auto chosen = static_cast<sas::Quality>(juce::jlimit(0, 4, int(processor_.apvts.getRawParameterValue(ids::quality)->load() + 0.5f)));
+    const bool show = processor_.isUserAmp(shownAmp_) && SasProcessor::playedQuality(chosen, true) != chosen;
+    if (show == qualityNote_.isVisible()) return;
+    qualityNote_.setVisible(show);
+    if (getWidth() > 0) resized();
+}
+
+void SasEditor::refreshBuilder() {
+    const int amp = processor_.selectedAmpIndex();
+    builderPage_->setSlot(processor_.isUserAmp(amp) ? amp - processor_.userSlotFirst() : -1);
+    builderPage_->refresh();
 }
 
 void SasEditor::showAmp(int index) {
     const auto& defs = processor_.amps();
     if (index < 0 || index >= int(defs.size())) return;
     shownAmp_ = index;
+    if (processor_.isUserAmp(index)) {
+        shownUserRevision_ = processor_.userAmpRevision(index - processor_.userSlotFirst());
+        shownUserLook_ = userAmpLook(defs[std::size_t(index)]);
+    }
     const auto& def = defs[std::size_t(index)];
     title_ = juce::String(def.name);
     circuitPage_->setAmp(def);
@@ -459,7 +638,10 @@ void SasEditor::showAmp(int index) {
 
     ampKnobs_.clear();
     face_.reset();
-    if (AmpFace::available(def)) {
+    if (processor_.isUserAmp(index)) {  // no artwork: its front is drawn in its colour
+        face_ = AmpFace::drawn(processor_.apvts, def);
+        ampPanel_.addAndMakeVisible(*face_);
+    } else if (AmpFace::available(def)) {
         face_ = std::make_unique<AmpFace>(processor_.apvts, def);
         ampPanel_.addAndMakeVisible(*face_);
     }
@@ -484,10 +666,14 @@ void SasEditor::showAmp(int index) {
         const int now = int(processor_.apvts.getRawParameterValue(ids::sel[i])->load() + 0.5f);
         selBox_[i].setSelectedItemIndex(juce::jlimit(0, int(sd.positions.size()) - 1, now), juce::dontSendNotification);
     }
+    // A user amp's output tubes are its power block's (the tube parameter does not apply to it): only those, and the box is off.
+    const bool userAmp = processor_.isUserAmp(index);
+    const std::size_t offered = userAmp ? std::min<std::size_t>(1, def.power.tubes.size()) : def.power.tubes.size();
     tube_.clear(juce::dontSendNotification);
-    for (std::size_t t = 0; t < def.power.tubes.size(); ++t) tube_.addItem(juce::String(def.power.tubes[t].name), int(t) + 1);
-    tube_.setSelectedItemIndex(processor_.wantedCondition().tube, juce::dontSendNotification);
-    tube_.setEnabled(def.power.tubes.size() > 1);
+    for (std::size_t t = 0; t < offered; ++t) tube_.addItem(juce::String(def.power.tubes[t].name), int(t) + 1);
+    tube_.setSelectedItemIndex(userAmp ? 0 : processor_.wantedCondition().tube, juce::dontSendNotification);
+    tube_.setEnabled(offered > 1);
+    tube_.setTooltip(userAmp ? tr("The output tubes are set by the power block.") : juce::String());
     bias_.setEnabled(def.power.bias.adjustable());
     bias_.setAlpha(def.power.bias.adjustable() ? 1.0f : 0.4f);
     vibrato_.setVisible(def.preamp.vibrato.present);
@@ -499,6 +685,7 @@ void SasEditor::showAmp(int index) {
     ampPanel_.resized();
     updateKnobActivity();
     if (rackPage_) rackPage_->relayout();
+    updateQualityNote();
     if (getWidth() > 0) resized();  // the new name may need another split of the header
     repaint();
 }
@@ -596,10 +783,15 @@ void SasEditor::timerCallback() {
     if (++tunerTicks_ % 2 == 0) updateTuner();
     if (page_ == 2) circuitPage_->tick();
     if (tick_++ % 8 != 0) return;  // the rest at about 4 Hz
-    // Follows the amp parameter when the host or a restored state changes it.
-    if (processor_.selectedAmpIndex() != shownAmp_) showAmp(processor_.selectedAmpIndex());
+    // Follows the amp parameter when the host or a restored state changes it, and the new builds of a user amp.
+    refreshUserAmp();
+    builderPage_->pollSave();  // a "Save to My amps" check may end while another page is shown
+    if (page_ == 3) refreshBuilder();
+    if (libraryChoiceNote_.isNotEmpty() && juce::Time::getMillisecondCounter() > libraryNoteUntilMs_) showLibraryNote({});
+    if (++libraryLook_ % 4 == 0) checkLibrary();  // about once a second: a file copied in, edited or removed by hand
     updateCabMode();
     if (face_) face_->repaint();  // the jacks follow the parameter
+    updateQualityNote();
     refreshNam();
     refreshNamCab();
     const int jackNow = int(processor_.apvts.getRawParameterValue(ids::jack)->load() + 0.5f);
@@ -704,8 +896,21 @@ void SasEditor::showPresetMenu() {
     }
     menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&presets_), [this, folder, files](int choice) {
         auto load = [this](const juce::File& f) {
-            if (!processor_.loadPreset(f))
+            SasProcessor::PresetUserAmps skipped;
+            if (!processor_.loadPreset(f, &skipped)) {
                 juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon, "Schematic Amp Sim", tr("Could not read that preset."));
+                return;
+            }
+            // The preset's user amps that did not go into a slot: the player is told which, and why.
+            juce::StringArray lines;
+            if (!skipped.noSlot.empty()) {
+                juce::StringArray names;
+                for (const auto& n : skipped.noSlot) names.add(juce::String::fromUTF8(n.c_str()));
+                lines.add(tr("Not loaded from the preset (every user amp slot is in use):") + " " + names.joinIntoString(", "));
+            }
+            for (const auto& why : skipped.unreadable) lines.add(tr("Could not read from the preset:") + " " + juce::String::fromUTF8(why.c_str()));
+            if (!lines.isEmpty())
+                juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon, "Schematic Amp Sim", lines.joinIntoString("\n"));
         };
         if (choice >= 10 && choice <= 12) {
             i18n::setPreference(static_cast<i18n::Language>(choice - 10));
@@ -869,6 +1074,12 @@ void SasEditor::paint(juce::Graphics& g) {
     g.fillRect(float(left), 49.0f, std::max(0.0f, lineEnd - float(left)), 1.0f);
 }
 
+float SasEditor::titleTextWidth() const {
+    juce::GlyphArrangement glyphs;
+    glyphs.addLineOfText(juce::Font(AmpLookAndFeel::font(26.0f, true, 0.02f)), title_, 0.0f, 0.0f);
+    return glyphs.getBoundingBox(0, -1, true).getWidth();
+}
+
 float SasEditor::totalCpu() const {
     float total = 0.0f;
     const auto& order = processor_.rackOrder();
@@ -902,7 +1113,10 @@ void SasEditor::resized() {
         ampCaption_.setVisible(false);  // the logo and the list say what this is
         ampSearch_.setBounds(col.removeFromTop(24));
         col.removeFromTop(4);
-        ampList_.setBounds(col.removeFromTop(std::max(5 * 26 + 14, col.getHeight() - 174)));  // the room the controls below leave: it scrolls when the amps do not fit
+        const int noteRoom = qualityNote_.isVisible() ? 30 : 0;  // the note under the quality, while it shows
+        auto listArea = col.removeFromTop(std::max(5 * 26 + 14, col.getHeight() - 174 - noteRoom));  // the room the controls below leave: it scrolls when the amps do not fit
+        if (libraryNote_.isVisible()) libraryNote_.setBounds(listArea.removeFromBottom(34).withTrimmedTop(2));  // why a My amps entry did not load, or which files cannot be used
+        ampList_.setBounds(listArea);
         col.removeFromTop(gap);
         jackCaption_.setBounds(col.removeFromTop(16));
         jack_.setBounds(col.removeFromTop(24));
@@ -914,6 +1128,7 @@ void SasEditor::resized() {
         col.removeFromTop(4);
         qualityCaption_.setBounds(col.removeFromTop(16));
         quality_.setBounds(col.removeFromTop(24));
+        if (qualityNote_.isVisible()) qualityNote_.setBounds(col.removeFromTop(noteRoom).withTrimmedTop(3));
         col.removeFromTop(6);
         presets_.setBounds(col.removeFromTop(24));
     }
@@ -921,28 +1136,26 @@ void SasEditor::resized() {
     // Right: title and page tabs, then the page.
     {
         auto head = area.removeFromTop(70);  // tall enough for the level knobs
-        // The tabs are as wide as their texts need in the language in use ("Stimmgerät", "Accordeur"), at least what they always were.
-        circuitTab_.setBounds(head.removeFromRight(std::max(58, circuitTab_.getBestWidthForHeight(28))).withTrimmedTop(6).withHeight(28));
-        head.removeFromRight(4);
-        tunerTab_.setBounds(head.removeFromRight(std::max(58, tunerTab_.getBestWidthForHeight(28))).withTrimmedTop(6).withHeight(28));
-        head.removeFromRight(4);
-        rackTab_.setBounds(head.removeFromRight(std::max(54, rackTab_.getBestWidthForHeight(28))).withTrimmedTop(6).withHeight(28));
-        head.removeFromRight(14);
-        // The meters and the level knobs: always there, whatever the page. From the right: the cost, then out (bar, knob, label), then in.
+        // The four tabs are as wide as their texts need in the language in use ("Stimmgerät", "Constructeur") with a small margin (the text's
+        // width + 18), at least 46. The cost of the rack sits under them, right-aligned: the room the tabs take from the amp's name stays what
+        // it was with three tabs and the cost beside them.
+        const int tabsRight = head.getRight();
+        for (juce::TextButton* t : {&builderTab_, &circuitTab_, &tunerTab_, &rackTab_}) {
+            t->setBounds(head.removeFromRight(std::max(46, t->getBestWidthForHeight(28) - 10)).withTrimmedTop(6).withHeight(28));
+            head.removeFromRight(t == &rackTab_ ? 14 : 4);
+        }
+        cpuBounds_ = {tabsRight - 70, head.getY() + 6 + 28 + 6, 70, 16};
+        // The meters and the level knobs: always there, whatever the page. From the right: out (bar, knob, label), then in.
         const int row = head.getCentreY();
         constexpr int kKnob = 66;
         // The amp's name has the left of the header. In a narrow window the level bars give up width (down to a stub) until the name fits; if it still
         // does not, the name is squeezed (see paint).
-        auto groupWidth = [](int bar) { return 74 + 2 * (bar + 4 + kKnob + 4 + 32) + 14; };
-        juce::GlyphArrangement titleGlyphs;
-        titleGlyphs.addLineOfText(juce::Font(AmpLookAndFeel::font(26.0f, true, 0.02f)), title_, 0.0f, 0.0f);
-        const int need = int(titleGlyphs.getBoundingBox(0, -1, true).getWidth()) + 24;
+        auto groupWidth = [](int bar) { return 2 * (bar + 4 + kKnob + 4 + 32) + 14; };
+        const int need = int(titleTextWidth()) + 24;
         int kBar = 104;
         while (kBar > 24 && head.getWidth() - groupWidth(kBar) < need) kBar -= 8;
         titleBounds_ = {head.getX(), 12, std::max(40, head.getWidth() - groupWidth(kBar) - 6), 34};
         int x = head.getRight();
-        x -= 74;
-        cpuBounds_ = {x, row - 8, 70, 16};
         x -= kBar + 4;
         headOut_.setBounds(x, row - 7, kBar, 14);
         x -= kKnob + 4;
@@ -964,6 +1177,8 @@ void SasEditor::resized() {
     if (page_ == 0) rackPage_->setBounds(area);
     circuitPage_->setVisible(page_ == 2);
     if (page_ == 2) circuitPage_->setBounds(area);
+    builderPage_->setVisible(page_ == 3);
+    if (page_ == 3) builderPage_->setBounds(area);
     for (auto* c : std::initializer_list<juce::Component*>{&tunerDisplay_, &tunerOn_, &tunerMute_, &tunerRef_, &tunerSens_, &tunerTuning_, &tunerTuningCaption_}) c->setVisible(page_ == 1);
     if (page_ == 1) {
         // Tuner page: the display fills the page, the switches and the reference pitch sit in a column on the right.
@@ -989,7 +1204,7 @@ void SasEditor::resized() {
 }
 
 int SasEditor::ampTopHeight() const {
-    if (face_) return 300;
+    if (face_) return face_->isDrawn() ? 220 : 300;
     const bool grouped = shownAmp_ >= 0 && shownAmp_ < int(processor_.amps().size()) && !processor_.amps()[std::size_t(shownAmp_)].ui.empty() &&
                          !processor_.amps()[std::size_t(shownAmp_)].ui.front().group.empty();
     // The NAM loader's twelve knobs wrap into two rows of blocks.
